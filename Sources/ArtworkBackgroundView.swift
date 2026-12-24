@@ -19,6 +19,7 @@ struct ArtworkImageView: View {
                 placeholder
             }
         }
+        .clipped()
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
@@ -40,33 +41,38 @@ struct DynamicArtworkBackdrop: View {
     let artworkURL: URL?
 
     var body: some View {
-        ZStack {
-            Color(red: 0.07, green: 0.07, blue: 0.09)
+        GeometryReader { geo in
+            ZStack {
+                Color(red: 0.06, green: 0.06, blue: 0.08)
 
-            if let url = artworkURL {
-                AsyncImage(url: url) { phase in
-                    if case .success(let image) = phase {
-                        image
-                            .resizable()
-                            .scaledToFill()
-                            .blur(radius: 72, opaque: true)
-                            .saturation(1.65)
-                            .contrast(1.1)
-                            .scaleEffect(1.35)
-                            .opacity(0.72)
+                if let url = artworkURL {
+                    AsyncImage(url: url) { phase in
+                        if case .success(let image) = phase {
+                            image
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .blur(radius: 70, opaque: true)
+                                .saturation(1.65)
+                                .contrast(1.08)
+                                .scaleEffect(1.28)
+                                .opacity(0.70)
+                        }
                     }
                 }
-            }
 
-            LinearGradient(
-                colors: [
-                    Color.black.opacity(0.25),
-                    Color.black.opacity(0.45),
-                    Color.black.opacity(0.75)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+                LinearGradient(
+                    colors: [
+                        Color.black.opacity(0.28),
+                        Color.black.opacity(0.48),
+                        Color.black.opacity(0.78)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
         .ignoresSafeArea()
     }

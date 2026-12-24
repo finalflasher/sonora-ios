@@ -18,7 +18,6 @@ final class AudioPlayerManager: ObservableObject {
     @Published var isShuffleEnabled: Bool = false
     @Published var errorMessage: String?
 
-    // Lyrics state
     @Published var syncedLyrics: [SyncedLyricLine] = []
     @Published var plainLyrics: String?
     @Published var isLoadingLyrics: Bool = false
@@ -26,6 +25,7 @@ final class AudioPlayerManager: ObservableObject {
     private var player: AVPlayer?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var statusObserver: NSKeyValueObservation?
     private var loadTask: Task<Void, Never>?
     private weak var library: LibraryStore?
     private var artworkImageCache: [String: UIImage] = [:]
@@ -44,7 +44,9 @@ final class AudioPlayerManager: ObservableObject {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
-        } catch {}
+        } catch {
+            AppLogger.shared.log(.warn, "AVAudioSession error: \(error.localizedDescription)")
+        }
     }
 
     private func configureRemoteCommands() {
@@ -134,6 +136,7 @@ final class AudioPlayerManager: ObservableObject {
         player?.pause()
         isPlaying = false
         updateNowPlayingInfo()
+        syncLiveActivity(force: true)
     }
 
     func resume() {
@@ -141,6 +144,7 @@ final class AudioPlayerManager: ObservableObject {
         player?.play()
         isPlaying = true
         updateNowPlayingInfo()
+        syncLiveActivity(force: true)
     }
 
     func seek(to time: TimeInterval) {
@@ -149,6 +153,7 @@ final class AudioPlayerManager: ObservableObject {
         player?.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = clamped
         updateNowPlayingInfo()
+        syncLiveActivity(force: true)
     }
 
     func nextTrack() {
@@ -234,8 +239,8 @@ final class AudioPlayerManager: ObservableObject {
         plainLyrics = nil
         library?.recordPlayed(track)
         updateNowPlayingInfo()
+        AppLogger.shared.log(.info, "Playing '\(track.title)' by \(track.artist) [\(track.id)]")
 
-        // Fetch lyrics asynchronously
         isLoadingLyrics = true
         Task {
             let result = await LyricsService.shared.fetchLyrics(
@@ -250,17 +255,16 @@ final class AudioPlayerManager: ObservableObject {
             }
         }
 
-        // Load artwork for Lock Screen
         loadLockScreenArtwork(for: track)
 
         loadTask = Task {
             configureAudioSession()
 
-            // Offline cache check first
             if let lib = library, lib.isDownloaded(track.id) {
                 let localURL = lib.localAudioURL(for: track.id)
                 if FileManager.default.fileExists(atPath: localURL.path) {
                     self.qualityBadge = "Offline AAC"
+                    AppLogger.shared.log(.stream, "Playing offline cached file for \(track.id)")
                     self.beginAVPlayer(url: localURL, track: track)
                     if expandRadioIfNeeded && (library?.autoplayEnabled ?? true) {
                         await self.appendRadioTracks(seedID: track.id)
@@ -303,6 +307,24 @@ final class AudioPlayerManager: ObservableObject {
 
     private func beginAVPlayer(url: URL, track: Track) {
         let item = AVPlayerItem(url: url)
+        statusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch observedItem.status {
+                case .readyToPlay:
+                    AppLogger.shared.log(.stream, "AVPlayerItem readyToPlay")
+                case .failed:
+                    let err = observedItem.error?.localizedDescription ?? "Unknown AVPlayer error"
+                    AppLogger.shared.log(.error, "AVPlayerItem failed: \(err)")
+                    self.errorMessage = "Playback failed. Tap to retry."
+                    self.isPlaying = false
+                    self.isLoadingStream = false
+                default:
+                    break
+                }
+            }
+        }
+
         let avPlayer = AVPlayer(playerItem: item)
         avPlayer.automaticallyWaitsToMinimizeStalling = true
         self.player = avPlayer
@@ -327,6 +349,7 @@ final class AudioPlayerManager: ObservableObject {
                     self.isLoadingStream = false
                 }
                 self.updateNowPlayingElapsedOnly()
+                self.syncLiveActivity(force: false)
             }
         }
 
@@ -344,9 +367,24 @@ final class AudioPlayerManager: ObservableObject {
         isPlaying = true
         isLoadingStream = false
         updateNowPlayingInfo()
+        syncLiveActivity(force: true)
+    }
+
+    private func syncLiveActivity(force: Bool) {
+        guard let track = currentTrack else { return }
+        LiveActivityManager.shared.startOrUpdate(
+            track: track,
+            isPlaying: isPlaying,
+            currentTime: currentTime,
+            duration: duration > 0 ? duration : track.durationSeconds,
+            qualityBadge: qualityBadge,
+            force: force
+        )
     }
 
     private func cleanupPlayerObservers() {
+        statusObserver?.invalidate()
+        statusObserver = nil
         if let obs = timeObserver {
             player?.removeTimeObserver(obs)
             timeObserver = nil
