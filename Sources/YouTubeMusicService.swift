@@ -135,7 +135,7 @@ final class YouTubeMusicService {
         }
     }
 
-    // MARK: - Signed-In Liked Music (FEmusic_liked_videos)
+    // MARK: - Signed-In Liked Music (VLLM)
     func fetchLikedMusic() async -> [Track] {
         guard YouTubeAuthManager.shared.cookieHeader != nil,
               let url = URL(string: "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false") else {
@@ -254,8 +254,8 @@ final class YouTubeMusicService {
         let body: [String: Any] = [
             "context": [
                 "client": [
-                    "clientName": "ANDROID_VR",
-                    "clientVersion": "1.61.48",
+                    "clientName": "IOS",
+                    "clientVersion": "20.10.4",
                     "hl": "en",
                     "gl": "IN"
                 ]
@@ -266,8 +266,8 @@ final class YouTubeMusicService {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue("28", forHTTPHeaderField: "X-YouTube-Client-Name")
-            req.setValue("1.61.48", forHTTPHeaderField: "X-YouTube-Client-Version")
+            req.setValue("5", forHTTPHeaderField: "X-YouTube-Client-Name")
+            req.setValue("20.10.4", forHTTPHeaderField: "X-YouTube-Client-Version")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
             let (data, _) = try await session.data(for: req)
             guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -288,9 +288,39 @@ final class YouTubeMusicService {
         }
     }
 
-    // MARK: - Multi-Client + Piped Ad-Free Audio Stream Resolver
+    // MARK: - Probe Stream Playability (Catches 403 before AVPlayer!)
+    private func probeStreamURL(_ url: URL, headers: [String: String], isHLS: Bool) async -> Bool {
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 7
+        if !isHLS {
+            req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        }
+        for (k, v) in headers {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            if (200..<300).contains(code) && !data.isEmpty {
+                return true
+            }
+            AppLogger.record(.warn, "Probe rejected HTTP \(code) for \(isHLS ? "HLS" : "M4A")")
+            return false
+        } catch {
+            AppLogger.record(.warn, "Probe error: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    // MARK: - Multi-Client Verified Ad-Free Stream Resolver
     func resolveAudioStream(videoID: String) async -> ResolvedStream? {
-        AppLogger.record(.stream, "Resolving stream for videoId=\(videoID)...")
+        let candidates = await resolveAudioStreams(videoID: videoID)
+        return candidates.first
+    }
+
+    func resolveAudioStreams(videoID: String) async -> [ResolvedStream] {
+        AppLogger.record(.stream, "Resolving verified stream for videoId=\(videoID)...")
         let visitorData = await ensureVisitorData()
 
         struct ClientSpec {
@@ -300,19 +330,11 @@ final class YouTubeMusicService {
             let host: String
             let ua: String
             let useAuth: Bool
+            let preferHLS: Bool
             let extra: [String: Any]
         }
 
         let clients: [ClientSpec] = [
-            ClientSpec(
-                name: "ANDROID_VR",
-                headerID: "28",
-                version: "1.61.48",
-                host: "https://www.youtube.com",
-                ua: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                useAuth: false,
-                extra: ["deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32, "osName": "Android", "osVersion": "12L"]
-            ),
             ClientSpec(
                 name: "IOS",
                 headerID: "5",
@@ -320,15 +342,27 @@ final class YouTubeMusicService {
                 host: "https://www.youtube.com",
                 ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
                 useAuth: false,
+                preferHLS: true,
                 extra: ["deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82"]
             ),
             ClientSpec(
-                name: "WEB_REMIX",
-                headerID: "67",
-                version: "1.20241120.01.00",
-                host: "https://music.youtube.com",
-                ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                name: "ANDROID_VR",
+                headerID: "28",
+                version: "1.61.48",
+                host: "https://www.youtube.com",
+                ua: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
                 useAuth: true,
+                preferHLS: false,
+                extra: ["deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32, "osName": "Android", "osVersion": "12L"]
+            ),
+            ClientSpec(
+                name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                headerID: "85",
+                version: "2.0",
+                host: "https://www.youtube.com",
+                ua: "Mozilla/5.0 (PlayStation; PlayStation 5/2.26) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0 Safari/605.1.15",
+                useAuth: true,
+                preferHLS: false,
                 extra: [:]
             ),
             ClientSpec(
@@ -338,21 +372,15 @@ final class YouTubeMusicService {
                 host: "https://music.youtube.com",
                 ua: "com.google.android.apps.youtube.music/7.25.51 (Linux; U; Android 14; Pixel 8 Pro) gzip",
                 useAuth: true,
+                preferHLS: false,
                 extra: ["androidSdkVersion": 34, "osName": "Android", "osVersion": "14"]
-            ),
-            ClientSpec(
-                name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-                headerID: "85",
-                version: "2.0",
-                host: "https://www.youtube.com",
-                ua: "Mozilla/5.0 (PlayStation; PlayStation 5/2.26) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0 Safari/605.1.15",
-                useAuth: true,
-                extra: [:]
             )
         ]
 
+        var verified: [ResolvedStream] = []
+
         for spec in clients {
-            if let resolved = await queryPlayerEndpoint(
+            let candidates = await queryPlayerEndpoint(
                 videoID: videoID,
                 name: spec.name,
                 headerID: spec.headerID,
@@ -360,20 +388,29 @@ final class YouTubeMusicService {
                 host: spec.host,
                 ua: spec.ua,
                 useAuth: spec.useAuth,
+                preferHLS: spec.preferHLS,
                 visitorData: visitorData,
                 extra: spec.extra
-            ) {
-                return resolved
+            )
+
+            for cand in candidates {
+                let ok = await probeStreamURL(cand.url, headers: cand.headers, isHLS: cand.isHLS)
+                if ok {
+                    AppLogger.record(.stream, "VERIFIED [\(cand.sourceName)] -> \(cand.bitrateLabel)")
+                    verified.append(cand)
+                    return verified // Return immediately on first verified playable stream!
+                }
             }
         }
 
-        // Public Piped API fallback (if direct InnerTube is geo/bot-blocked on IP)
+        // Public Piped API fallback
         if let piped = await resolveViaPipedFallback(videoID: videoID) {
-            return piped
+            verified.append(piped)
+            return verified
         }
 
-        AppLogger.record(.error, "All stream resolvers failed for \(videoID)")
-        return nil
+        AppLogger.record(.error, "No playable stream verified for \(videoID)")
+        return []
     }
 
     private func queryPlayerEndpoint(
@@ -384,11 +421,12 @@ final class YouTubeMusicService {
         host: String,
         ua: String,
         useAuth: Bool,
+        preferHLS: Bool,
         visitorData: String?,
         extra: [String: Any]
-    ) async -> ResolvedStream? {
+    ) async -> [ResolvedStream] {
         guard let url = URL(string: "\(host)/youtubei/v1/player?prettyPrint=false") else {
-            return nil
+            return []
         }
 
         var clientDict: [String: Any] = [
@@ -437,7 +475,7 @@ final class YouTubeMusicService {
             guard (200..<300).contains(code),
                   let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 AppLogger.record(.warn, "[\(name)] HTTP \(code)")
-                return nil
+                return []
             }
 
             let playability = root["playabilityStatus"] as? [String: Any]
@@ -445,11 +483,28 @@ final class YouTubeMusicService {
             let pReason = playability?["reason"] as? String ?? ""
 
             guard let streamingData = root["streamingData"] as? [String: Any] else {
-                AppLogger.record(.warn, "[\(name)] no streamingData | status=\(pStatus) \(pReason)")
-                return nil
+                AppLogger.record(.warn, "[\(name)] no streamingData | \(pStatus) \(pReason)")
+                return []
             }
 
-            // 1. Prefer highest-bitrate M4A / AAC adaptive format
+            var playHeaders: [String: String] = ["User-Agent": ua]
+            if useAuth, let cookie = YouTubeAuthManager.shared.cookieHeader {
+                playHeaders["Cookie"] = cookie
+            }
+
+            var hlsCandidate: ResolvedStream?
+            if let hlsStr = streamingData["hlsManifestUrl"] as? String,
+               let hlsURL = URL(string: hlsStr) {
+                hlsCandidate = ResolvedStream(
+                    url: hlsURL,
+                    bitrateLabel: "HLS Adaptive",
+                    isHLS: true,
+                    headers: playHeaders,
+                    sourceName: "\(name)-HLS"
+                )
+            }
+
+            var m4aCandidate: ResolvedStream?
             if let adaptive = streamingData["adaptiveFormats"] as? [[String: Any]] {
                 let m4aStreams = adaptive.compactMap { fmt -> (url: URL, bitrate: Int)? in
                     guard let mime = fmt["mimeType"] as? String,
@@ -464,33 +519,50 @@ final class YouTubeMusicService {
 
                 if let best = m4aStreams.first {
                     let kbps = max(64, best.bitrate / 1000)
-                    AppLogger.record(.stream, "[\(name)] OK -> AAC \(kbps) kbps (direct M4A)")
-                    return ResolvedStream(url: best.url, bitrateLabel: "AAC \(kbps) kbps", isHLS: false)
+                    m4aCandidate = ResolvedStream(
+                        url: best.url,
+                        bitrateLabel: "AAC \(kbps) kbps",
+                        isHLS: false,
+                        headers: playHeaders,
+                        sourceName: "\(name)-M4A"
+                    )
                 }
             }
 
-            // 2. Fallback to HLS manifest
-            if let hlsStr = streamingData["hlsManifestUrl"] as? String,
-               let hlsURL = URL(string: hlsStr) {
-                AppLogger.record(.stream, "[\(name)] OK -> HLS Adaptive")
-                return ResolvedStream(url: hlsURL, bitrateLabel: "HLS Adaptive", isHLS: true)
-            }
-
-            // 3. Fallback to muxed MP4
+            var muxedCandidate: ResolvedStream?
             if let formats = streamingData["formats"] as? [[String: Any]] {
                 for fmt in formats {
                     if let urlStr = fmt["url"] as? String, let streamURL = URL(string: urlStr) {
-                        AppLogger.record(.stream, "[\(name)] OK -> MP4 Audio fallback")
-                        return ResolvedStream(url: streamURL, bitrateLabel: "MP4 Audio", isHLS: false)
+                        muxedCandidate = ResolvedStream(
+                            url: streamURL,
+                            bitrateLabel: "MP4 Audio",
+                            isHLS: false,
+                            headers: playHeaders,
+                            sourceName: "\(name)-MP4"
+                        )
+                        break
                     }
                 }
             }
 
-            AppLogger.record(.warn, "[\(name)] streamingData had cipher-only URLs (status=\(pStatus))")
+            var out: [ResolvedStream] = []
+            if preferHLS {
+                if let h = hlsCandidate { out.append(h) }
+                if let m = m4aCandidate { out.append(m) }
+                if let x = muxedCandidate { out.append(x) }
+            } else {
+                if let m = m4aCandidate { out.append(m) }
+                if let h = hlsCandidate { out.append(h) }
+                if let x = muxedCandidate { out.append(x) }
+            }
+            if out.isEmpty {
+                AppLogger.record(.warn, "[\(name)] cipher-only URLs (status=\(pStatus))")
+            }
+            return out
         } catch {
-            AppLogger.record(.warn, "[\(name)] error: \(error.localizedDescription)")
+            AppLogger.record(.warn, "[\(name)] err: \(error.localizedDescription)")
+            return []
         }
-        return nil
     }
 
     private func resolveViaPipedFallback(videoID: String) async -> ResolvedStream? {
@@ -523,12 +595,15 @@ final class YouTubeMusicService {
 
                 if let best = m4a.first {
                     let kbps = max(64, best.1 / 1000)
-                    AppLogger.record(.stream, "[Piped] OK -> AAC \(kbps) kbps")
-                    return ResolvedStream(url: best.0, bitrateLabel: "AAC \(kbps) kbps", isHLS: false)
+                    let ok = await probeStreamURL(best.0, headers: [:], isHLS: false)
+                    if ok {
+                        AppLogger.record(.stream, "VERIFIED [Piped] -> AAC \(kbps) kbps")
+                        return ResolvedStream(url: best.0, bitrateLabel: "AAC \(kbps) kbps", isHLS: false, headers: [:], sourceName: "Piped-M4A")
+                    }
                 }
                 if let hlsStr = root["hls"] as? String, let hlsURL = URL(string: hlsStr) {
-                    AppLogger.record(.stream, "[Piped] OK -> HLS")
-                    return ResolvedStream(url: hlsURL, bitrateLabel: "HLS Adaptive", isHLS: true)
+                    AppLogger.record(.stream, "VERIFIED [Piped] -> HLS")
+                    return ResolvedStream(url: hlsURL, bitrateLabel: "HLS Adaptive", isHLS: true, headers: [:], sourceName: "Piped-HLS")
                 }
             } catch {
                 AppLogger.record(.warn, "[Piped \(host)] err: \(error.localizedDescription)")

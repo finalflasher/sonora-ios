@@ -265,7 +265,7 @@ final class AudioPlayerManager: ObservableObject {
                 if FileManager.default.fileExists(atPath: localURL.path) {
                     self.qualityBadge = "Offline AAC"
                     AppLogger.shared.log(.stream, "Playing offline cached file for \(track.id)")
-                    self.beginAVPlayer(url: localURL, track: track)
+                    self.beginAVPlayer(url: localURL, headers: [:], track: track)
                     if expandRadioIfNeeded && (library?.autoplayEnabled ?? true) {
                         await self.appendRadioTracks(seedID: track.id)
                     }
@@ -284,7 +284,7 @@ final class AudioPlayerManager: ObservableObject {
 
             guard !Task.isCancelled else { return }
             self.qualityBadge = resolved.bitrateLabel
-            self.beginAVPlayer(url: resolved.url, track: track)
+            self.beginAVPlayer(url: resolved.url, headers: resolved.headers, track: track)
 
             if expandRadioIfNeeded && (library?.autoplayEnabled ?? true) {
                 await self.appendRadioTracks(seedID: track.id)
@@ -305,17 +305,26 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private func beginAVPlayer(url: URL, track: Track) {
-        let item = AVPlayerItem(url: url)
+    private func beginAVPlayer(url: URL, headers: [String: String], track: Track) {
+        let asset: AVURLAsset
+        if headers.isEmpty {
+            asset = AVURLAsset(url: url)
+        } else {
+            asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        }
+        let item = AVPlayerItem(asset: asset)
+
         statusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 switch observedItem.status {
                 case .readyToPlay:
-                    AppLogger.shared.log(.stream, "AVPlayerItem readyToPlay")
+                    AppLogger.shared.log(.stream, "AVPlayerItem readyToPlay!")
                 case .failed:
-                    let err = observedItem.error?.localizedDescription ?? "Unknown AVPlayer error"
-                    AppLogger.shared.log(.error, "AVPlayerItem failed: \(err)")
+                    let baseErr = observedItem.error?.localizedDescription ?? "Unknown AVPlayer error"
+                    let lastLog = observedItem.errorLog()?.events.last
+                    let detail = lastLog.map { "code=\($0.errorStatusCode) \($0.errorComment ?? "")" } ?? ""
+                    AppLogger.shared.log(.error, "AVPlayerItem failed: \(baseErr) \(detail)")
                     self.errorMessage = "Playback failed. Tap to retry."
                     self.isPlaying = false
                     self.isLoadingStream = false

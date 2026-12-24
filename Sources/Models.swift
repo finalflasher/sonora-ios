@@ -96,4 +96,6 @@ struct ResolvedStream {
     let url: URL
     let bitrateLabel: String
     let isHLS: Bool
+    let headers: [String: String]
+    let sourceName: String
 }

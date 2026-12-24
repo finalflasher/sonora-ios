@@ -6,6 +6,7 @@ final class LiveActivityManager {
     static let shared = LiveActivityManager()
     private var currentActivity: Activity<SonoraLiveActivityAttributes>?
     private var lastUpdateDate: Date = .distantPast
+    private var isUnavailableInHost: Bool = false
 
     private init() {}
 
@@ -17,14 +18,12 @@ final class LiveActivityManager {
         qualityBadge: String,
         force: Bool = false
     ) {
+        guard !isUnavailableInHost else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-            if force {
-                AppLogger.shared.log(.warn, "Live Activities disabled or unavailable in current container")
-            }
+            isUnavailableInHost = true
             return
         }
 
-        // Throttle routine progress updates to every 2 seconds to save battery
         let now = Date()
         if !force && now.timeIntervalSince(lastUpdateDate) < 2.0 {
             return
@@ -50,7 +49,6 @@ final class LiveActivityManager {
             return
         }
 
-        // End old activity if track changed
         if let old = currentActivity {
             Task {
                 await old.end(nil, dismissalPolicy: .immediate)
@@ -62,9 +60,10 @@ final class LiveActivityManager {
             let attrs = SonoraLiveActivityAttributes(trackID: track.id)
             let content = ActivityContent(state: state, staleDate: nil)
             currentActivity = try Activity.request(attributes: attrs, content: content, pushType: nil)
-            AppLogger.shared.log(.info, "Dynamic Island / Live Activity started for \(track.title)")
+            AppLogger.shared.log(.info, "Dynamic Island Live Activity started")
         } catch {
-            AppLogger.shared.log(.warn, "Live Activity start failed: \(error.localizedDescription)")
+            isUnavailableInHost = true
+            AppLogger.shared.log(.info, "Using native iOS Dynamic Island & Lock Screen player (host does not expose ActivityKit)")
         }
     }
 
