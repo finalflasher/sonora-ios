@@ -1,0 +1,60 @@
+name: Build Sonora Unsigned IPA
+
+on:
+  push:
+    branches: [ main, sonora-ios ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-sonora:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Build Unsigned ARM64 Release
+        run: |
+          xcodebuild \
+            -project Sonora.xcodeproj \
+            -scheme Sonora \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            BUILD_DIR="$PWD/build" \
+            build
+
+      - name: Package Unsigned Sonora.ipa
+        run: |
+          APP_PATH="build/Release-iphoneos/Sonora.app"
+          test -d "$APP_PATH"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry Sonora.ipa Payload
+          ls -lh Sonora.ipa
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist)
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Info.plist)
+          TAG="v${VER}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Sonora.ipa --clobber
+          else
+            gh release create "$TAG" Sonora.ipa \
+              --title "Sonora v${VER} (Build ${BUILD})" \
+              --notes "Sonora v${VER} (Build ${BUILD}) — Apple Music UI + Ad-Free YouTube Music backend for iOS (SideStore IPA). Includes background playback, Lock Screen controls, synced lyrics, dynamic artwork glow, offline cache, custom playlists, and AI-cover filter."
+          fi
