@@ -1,0 +1,34 @@
+{
+  "name": "Sonora Repo",
+  "subtitle": "Apple Music UI + Ad-Free YouTube Music for iPhone",
+  "description": "Official SideStore & AltStore source for Sonora by finalflasher.",
+  "iconURL": "https://raw.githubusercontent.com/finalflasher/sonora-ios/main/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+  "website": "https://github.com/finalflasher/sonora-ios",
+  "tintColor": "#FA2E47",
+  "featuredApps": [
+    "com.finalflasher.sonora"
+  ],
+  "apps": [
+    {
+      "name": "Sonora",
+      "bundleIdentifier": "com.finalflasher.sonora",
+      "developerName": "finalflasher",
+      "subtitle": "Apple Music UI + Ad-Free YouTube Music",
+      "localizedDescription": "Native SwiftUI iOS music player with Apple Music UI, ad-free YouTube Music InnerTube streaming, background & Lock Screen controls, synced lyrics, offline M4A downloads, custom playlists, Autoplay radio, and AI-cover filter.",
+      "iconURL": "https://raw.githubusercontent.com/finalflasher/sonora-ios/main/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "tintColor": "#FA2E47",
+      "category": "entertainment",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "buildVersion": "1",
+          "date": "2026-12-24T20:31:43Z",
+          "localizedDescription": "Sonora v1.0.0 (Build 1) \u2014 Initial release with Apple Music UI, ad-free YouTube Music streaming, synced lyrics, offline M4A downloads, custom playlists, and AI-cover filter.",
+          "downloadURL": "https://github.com/finalflasher/sonora-ios/releases/download/v1.0.0/Sonora.ipa",
+          "size": 429074,
+          "minOSVersion": "17.0"
+        }
+      ]
+    }
+  ]
+}

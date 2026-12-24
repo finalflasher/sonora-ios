@@ -44,17 +44,71 @@ jobs:
           zip -qry Sonora.ipa Payload
           ls -lh Sonora.ipa
 
-      - name: Publish GitHub Release
+      - name: Publish GitHub Release & Update SideStore Source
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist)
           BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Info.plist)
           TAG="v${VER}"
+          SIZE=$(stat -f%z Sonora.ipa)
+          NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" Sonora.ipa --clobber
           else
             gh release create "$TAG" Sonora.ipa \
               --title "Sonora v${VER} (Build ${BUILD})" \
-              --notes "Sonora v${VER} (Build ${BUILD}) — Apple Music UI + Ad-Free YouTube Music backend for iOS (SideStore IPA). Includes background playback, Lock Screen controls, synced lyrics, dynamic artwork glow, offline cache, custom playlists, and AI-cover filter."
+              --notes "Sonora v${VER} (Build ${BUILD}) — Apple Music UI + Ad-Free YouTube Music backend for iOS (SideStore IPA)."
           fi
+
+          python3 - << PYEOF
+          import json
+          from pathlib import Path
+
+          p = Path("sidestore/apps.json")
+          p.parent.mkdir(parents=True, exist_ok=True)
+          entry = {
+              "version": "${VER}",
+              "buildVersion": "${BUILD}",
+              "date": "${NOW}",
+              "localizedDescription": "Sonora v${VER} (Build ${BUILD})",
+              "downloadURL": "https://github.com/finalflasher/sonora-ios/releases/download/${TAG}/Sonora.ipa",
+              "size": int("${SIZE}"),
+              "minOSVersion": "17.0"
+          }
+
+          if p.exists():
+              data = json.loads(p.read_text(encoding="utf-8"))
+          else:
+              data = {
+                  "name": "Sonora Repo",
+                  "subtitle": "Apple Music UI + Ad-Free YouTube Music for iPhone",
+                  "description": "Official SideStore & AltStore source for Sonora by finalflasher.",
+                  "iconURL": "https://raw.githubusercontent.com/finalflasher/sonora-ios/main/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+                  "website": "https://github.com/finalflasher/sonora-ios",
+                  "tintColor": "#FA2E47",
+                  "featuredApps": ["com.finalflasher.sonora"],
+                  "apps": [{
+                      "name": "Sonora",
+                      "bundleIdentifier": "com.finalflasher.sonora",
+                      "developerName": "finalflasher",
+                      "subtitle": "Apple Music UI + Ad-Free YouTube Music",
+                      "localizedDescription": "Native SwiftUI iOS music player with Apple Music UI, ad-free YouTube Music InnerTube streaming, background & Lock Screen controls, synced lyrics, offline M4A downloads, custom playlists, Autoplay radio, and AI-cover filter.",
+                      "iconURL": "https://raw.githubusercontent.com/finalflasher/sonora-ios/main/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+                      "tintColor": "#FA2E47",
+                      "category": "entertainment",
+                      "versions": []
+                  }]
+              }
+
+          versions = [v for v in data["apps"][0].get("versions", []) if v.get("version") != "${VER}"]
+          versions.insert(0, entry)
+          data["apps"][0]["versions"] = versions[:15]
+          p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          PYEOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add sidestore/apps.json
+          git diff --cached --quiet || (git commit -m "chore(sidestore): publish Sonora v${VER} (Build ${BUILD}) [skip ci]" && git push origin HEAD:main)
