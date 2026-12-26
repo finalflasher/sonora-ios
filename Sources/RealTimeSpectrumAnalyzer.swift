@@ -11,6 +11,10 @@ final class VisualizerModel: ObservableObject {
     @Published var bars: [CGFloat] = Array(repeating: 0.04, count: 40)
     @Published var isRealFFTActive: Bool = false
 
+    // Live real-time tunable physics (synced from LibraryStore sliders)
+    var sensitivity: Double = 1.15
+    var smoothness: Double = 0.62
+
     private var frameQueue: [[CGFloat]] = []
     private var currentTarget: [CGFloat] = Array(repeating: 0.04, count: 40)
     private var displayTimer: Timer?
@@ -53,9 +57,10 @@ final class VisualizerModel: ObservableObject {
                 frameQueue.removeFirst()
             }
             let nextSlice = frameQueue.removeFirst()
+            let gain = CGFloat(min(2.4, max(0.4, sensitivity)))
             let n = min(currentTarget.count, nextSlice.count)
             for i in 0..<n {
-                currentTarget[i] = nextSlice[i]
+                currentTarget[i] = min(1.0, max(0.04, nextSlice[i] * gain))
             }
         } else if (now - lastSignalTime) > 0.65 {
             for i in 0..<currentTarget.count {
@@ -65,11 +70,13 @@ final class VisualizerModel: ObservableObject {
 
         var updated = bars
         var anyMoving = false
+        let s = CGFloat(min(0.92, max(0.10, smoothness)))
+        let riseRate: CGFloat = 0.56 - s * 0.36   // 0.52 (energetic) -> 0.23 (ultra-smooth)
+        let fallRate: CGFloat = 0.28 - s * 0.20   // 0.26 (snappy)    -> 0.096 (silky damped)
         for i in 0..<updated.count {
             let cur = updated[i]
             let tgt = currentTarget[i]
-            // Stabilized liquid physics: snappy rise (0.34), silky damped fall (0.14)
-            let rate: CGFloat = tgt > cur ? 0.34 : 0.14
+            let rate: CGFloat = tgt > cur ? riseRate : fallRate
             let next = cur + (tgt - cur) * rate
             if abs(next - cur) > 0.0012 {
                 anyMoving = true

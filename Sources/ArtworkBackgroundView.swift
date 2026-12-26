@@ -2,19 +2,22 @@ import SwiftUI
 import UIKit
 
 struct MonotoneTheme {
-    let accent: Color       // Vibrant high-contrast dominant highlight for buttons, scrub bar, visualizer, active icons
-    let deepTint: Color     // Rich ultra-dark surface tint derived from the same hue
-    let palette: [Color]    // [accent, midGlow, deepTint] for subtle ambient backdrop
+    let accent: Color           // First Contrast: primary dominant highlight from artwork
+    let secondaryAccent: Color  // Second Contrast: complementary contrasting hue (>= 45° away) from artwork
+    let deepTint: Color         // Rich ultra-dark surface tint derived from the dominant hue
+    let palette: [Color]        // [accent, midGlow, deepTint, secondaryAccent] for subtle ambient backdrop
 }
 
 enum ArtworkColorExtractor {
     static let defaultTheme = MonotoneTheme(
         accent: Color(red: 0.96, green: 0.34, blue: 0.44),
+        secondaryAccent: Color(red: 0.44, green: 0.72, blue: 0.98),
         deepTint: Color(red: 0.06, green: 0.06, blue: 0.08),
         palette: [
             Color(red: 0.96, green: 0.34, blue: 0.44),
             Color(white: 0.18),
-            Color(white: 0.06)
+            Color(white: 0.06),
+            Color(red: 0.44, green: 0.72, blue: 0.98)
         ]
     )
 
@@ -69,9 +72,9 @@ enum ArtworkColorExtractor {
                 // Skip near-black shadows, blown-out whites, and grey haze
                 guard val > 0.18 && val < 0.96 && sat > 0.16 else { continue }
 
-                // Weight strongly toward rich mid-to-bright saturated dominant tones
-                let brightnessFactor = 1.0 - abs(val - 0.62) * 0.9
-                let weight = pow(sat, 1.45) * max(0.25, brightnessFactor)
+                // Balanced weighting so large vivid skies/backdrops aren't drowned out by tiny flecks
+                let brightnessFactor = 1.0 - abs(val - 0.62) * 0.85
+                let weight = pow(sat, 1.15) * max(0.28, brightnessFactor)
                 let bin = min(binCount - 1, max(0, Int(hue * Double(binCount))))
                 binWeight[bin] += weight
                 binHueSum[bin] += hue * weight
@@ -89,31 +92,64 @@ enum ArtworkColorExtractor {
             }
         }
 
-        // True monochrome / B&W cover -> crisp pure silver-white Apple-style accent
+        // True monochrome / B&W cover -> crisp pure silver-white + soft platinum 2-tone accent
         if bestBin < 0 || (maxWeight < 0.35 && avgSat < 0.12) {
             return MonotoneTheme(
                 accent: Color(white: 0.94),
+                secondaryAccent: Color(white: 0.72),
                 deepTint: Color(white: 0.07),
-                palette: [Color(white: 0.42), Color(white: 0.20), Color(white: 0.06)]
+                palette: [Color(white: 0.42), Color(white: 0.20), Color(white: 0.06), Color(white: 0.72)]
             )
         }
 
         let dominantHue = binHueSum[bestBin] / maxWeight
         let dominantSat = binSatSum[bestBin] / maxWeight
 
-        // Vibrant, rich, jewel-tone Apple-grade accent (never muddy or washed-out pastel!)
-        let accentSat = min(0.92, max(0.68, dominantSat * 1.18))
-        let accentBright = 0.95
-        let accent = Color(hue: dominantHue, saturation: accentSat, brightness: accentBright)
+        // First Contrast: vibrant Apple-grade primary monotone accent
+        let accentSat = min(0.90, max(0.64, dominantSat * 1.15))
+        let accent = Color(hue: dominantHue, saturation: accentSat, brightness: 0.95)
+
+        // Second Contrast: find strongest distinct contrasting hue (>= 45° away on hue wheel) in artwork
+        var secondBin = -1
+        var secondMaxWeight: Double = 0
+        for b in 0..<binCount where binWeight[b] > 0 {
+            let candidateHue = binHueSum[b] / binWeight[b]
+            let rawDist = abs(candidateHue - dominantHue)
+            let circDist = min(rawDist, 1.0 - rawDist)
+            if circDist >= 0.125 && binWeight[b] > secondMaxWeight {
+                secondMaxWeight = binWeight[b]
+                secondBin = b
+            }
+        }
+
+        let secondaryAccent: Color
+        if secondBin >= 0 && secondMaxWeight >= maxWeight * 0.14 {
+            let secondHue = binHueSum[secondBin] / secondMaxWeight
+            let secondSat = binSatSum[secondBin] / secondMaxWeight
+            secondaryAccent = Color(
+                hue: secondHue,
+                saturation: min(0.88, max(0.58, secondSat * 1.12)),
+                brightness: 0.95
+            )
+        } else {
+            // Monochromatic artwork -> harmonious split-tonal second contrast
+            let shiftedHue = (dominantHue + 0.12).truncatingRemainder(dividingBy: 1.0)
+            secondaryAccent = Color(
+                hue: shiftedHue,
+                saturation: min(0.68, max(0.42, accentSat * 0.72)),
+                brightness: 0.97
+            )
+        }
 
         // Rich atmospheric mid-tone & deep obsidian tint
-        let midGlow = Color(hue: dominantHue, saturation: min(0.78, max(0.45, dominantSat * 0.95)), brightness: 0.36)
-        let deepTint = Color(hue: dominantHue, saturation: min(0.58, max(0.28, dominantSat * 0.72)), brightness: 0.12)
+        let midGlow = Color(hue: dominantHue, saturation: min(0.76, max(0.42, dominantSat * 0.92)), brightness: 0.34)
+        let deepTint = Color(hue: dominantHue, saturation: min(0.56, max(0.26, dominantSat * 0.70)), brightness: 0.11)
 
         return MonotoneTheme(
             accent: accent,
+            secondaryAccent: secondaryAccent,
             deepTint: deepTint,
-            palette: [accent, midGlow, deepTint]
+            palette: [accent, midGlow, deepTint, secondaryAccent]
         )
     }
 
@@ -193,6 +229,7 @@ struct BreathingMeshBackdrop: View {
                 let accent = colors.indices.contains(0) ? colors[0] : Color(white: 0.4)
                 let mid = colors.indices.contains(1) ? colors[1] : Color(white: 0.18)
                 let deep = colors.indices.contains(2) ? colors[2] : Color(white: 0.06)
+                let secondary = colors.indices.contains(3) ? colors[3] : accent
 
                 ZStack {
                     Color(red: 0.025, green: 0.025, blue: 0.035)
@@ -207,16 +244,26 @@ struct BreathingMeshBackdrop: View {
                         endPoint: .bottom
                     )
 
-                    // Pure GPU RadialGradient atmospheric bloom (zero live blur rasterization = 120fps pull-down)
+                    // Dual-Contrast GPU RadialGradient atmospheric bloom (zero live blur = 120fps)
                     RadialGradient(
                         colors: [
-                            accent.opacity(0.32),
-                            mid.opacity(0.14),
+                            accent.opacity(0.30),
+                            mid.opacity(0.12),
                             Color.clear
                         ],
-                        center: UnitPoint(x: 0.5, y: 0.24),
+                        center: UnitPoint(x: 0.35, y: 0.22),
                         startRadius: 10,
-                        endRadius: w * 0.85
+                        endRadius: w * 0.82
+                    )
+
+                    RadialGradient(
+                        colors: [
+                            secondary.opacity(0.20),
+                            Color.clear
+                        ],
+                        center: UnitPoint(x: 0.78, y: 0.48),
+                        startRadius: 8,
+                        endRadius: w * 0.68
                     )
 
                     // Subtle bottom dark scrim for crisp controls contrast
@@ -266,42 +313,63 @@ struct AudioSpectrumVisualizerView: View {
     @ObservedObject var visualizer: VisualizerModel
     let isPlaying: Bool
     let accent: Color
+    var secondaryAccent: Color? = nil
+    var barCount: Int = 40
+    var opacityLevel: Double = 0.78
 
     var body: some View {
+        let second = secondaryAccent ?? accent
         ZStack(alignment: .bottom) {
             // Subtle bottom fade scrim so artwork remains vivid while thin spectrum bars stay legible
             LinearGradient(
                 colors: [
                     Color.clear,
-                    Color.black.opacity(0.22),
-                    Color.black.opacity(0.54)
+                    Color.black.opacity(0.18 * opacityLevel),
+                    Color.black.opacity(0.52 * opacityLevel)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
 
             Canvas { context, size in
-                let bars = visualizer.bars
-                let count = bars.count
-                guard count > 0, size.width > 0, size.height > 0 else { return }
+                let src = visualizer.bars
+                let srcCount = src.count
+                let count = max(16, min(60, barCount))
+                guard srcCount > 0, size.width > 0, size.height > 0 else { return }
 
                 let insetX: CGFloat = 14
                 let usableW = max(1, size.width - insetX * 2)
-                let barWidth: CGFloat = 2.2
+                let barWidth: CGFloat = count <= 28 ? 3.2 : (count >= 48 ? 1.8 : 2.3)
                 let totalBarsW = CGFloat(count) * barWidth
-                let spacing = max(2.0, (usableW - totalBarsW) / CGFloat(max(1, count - 1)))
-                let maxH = size.height * 0.86
+                let spacing = max(1.6, (usableW - totalBarsW) / CGFloat(max(1, count - 1)))
+                let maxH = size.height * 0.88
                 let minH: CGFloat = 3.0
 
+                let shading = GraphicsContext.Shading.linearGradient(
+                    Gradient(colors: [accent, second]),
+                    startPoint: CGPoint(x: insetX, y: size.height),
+                    endPoint: CGPoint(x: size.width - insetX, y: size.height)
+                )
+
                 for i in 0..<count {
-                    let raw = isPlaying ? max(0.04, min(1.0, bars[i])) : 0.04
+                    // Smooth linear resampling from 40 FFT bands to live user barCount
+                    let pos = count > 1 ? Double(i) * Double(srcCount - 1) / Double(count - 1) : 0
+                    let lo = Int(floor(pos))
+                    let hi = min(srcCount - 1, lo + 1)
+                    let frac = CGFloat(pos - Double(lo))
+                    let sampled = src[lo] * (1 - frac) + src[hi] * frac
+                    let raw = isPlaying ? max(0.04, min(1.0, sampled)) : 0.04
+
                     let h = max(minH, raw * maxH)
                     let x = insetX + CGFloat(i) * (barWidth + spacing)
                     let y = size.height - h - 10
                     let rect = CGRect(x: x, y: y, width: barWidth, height: h)
                     let path = Path(roundedRect: rect, cornerRadius: barWidth * 0.5)
-                    let alpha = 0.24 + Double(raw) * 0.54 // Tasteful faded translucency over artwork
-                    context.fill(path, with: .color(accent.opacity(alpha)))
+                    let alpha = min(1.0, (0.24 + Double(raw) * 0.62) * opacityLevel)
+
+                    var barCtx = context
+                    barCtx.opacity = alpha
+                    barCtx.fill(path, with: shading)
                 }
             }
             .mask(

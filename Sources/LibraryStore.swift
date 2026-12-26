@@ -5,6 +5,7 @@ import SwiftUI
 final class LibraryStore: ObservableObject {
     @Published var savedTracks: [Track] = []
     @Published var favoriteIDs: Set<String> = []
+    @Published var dislikedIDs: Set<String> = []
     @Published var playlists: [UserPlaylist] = []
     @Published var recentlyPlayed: [Track] = []
     @Published var recentSearches: [String] = []
@@ -20,6 +21,11 @@ final class LibraryStore: ObservableObject {
     @Published var autoplayEnabled: Bool = true { didSet { saveState() } }
     @Published var oledBlackMode: Bool = false { didSet { saveState() } }
     @Published var showAudioVisualizer: Bool = true { didSet { saveState() } }
+    @Published var visualizerSensitivity: Double = 1.15 { didSet { saveState() } }
+    @Published var visualizerSmoothness: Double = 0.62 { didSet { saveState() } }
+    @Published var visualizerHeightFraction: Double = 0.48 { didSet { saveState() } }
+    @Published var visualizerOpacity: Double = 0.78 { didSet { saveState() } }
+    @Published var visualizerBarCount: Int = 40 { didSet { saveState() } }
     @Published var dynamicIslandEnabled: Bool = true { didSet { saveState() } }
     @Published var scrubHapticsEnabled: Bool = true { didSet { saveState() } }
     @Published var sponsorBlockEnabled: Bool = true { didSet { saveState() } }
@@ -60,6 +66,12 @@ final class LibraryStore: ObservableObject {
         var reverbEnabled: Bool?
         var reverbAmount: Double?
         var allowYouTubeVideosAsAudio: Bool?
+        var dislikedIDs: [String]?
+        var visualizerSensitivity: Double?
+        var visualizerSmoothness: Double?
+        var visualizerHeightFraction: Double?
+        var visualizerOpacity: Double?
+        var visualizerBarCount: Int?
     }
 
     private var stateURL: URL {
@@ -90,6 +102,28 @@ final class LibraryStore: ObservableObject {
 
     func isFavorite(_ trackID: String) -> Bool {
         favoriteIDs.contains(trackID)
+    }
+
+    func isDisliked(_ trackID: String) -> Bool {
+        dislikedIDs.contains(trackID)
+    }
+
+    func toggleDislike(_ track: Track) {
+        if dislikedIDs.contains(track.id) {
+            dislikedIDs.remove(track.id)
+        } else {
+            dislikedIDs.insert(track.id)
+            favoriteIDs.remove(track.id)
+        }
+        saveState()
+    }
+
+    func resetVisualizerDefaults() {
+        visualizerSensitivity = 1.15
+        visualizerSmoothness = 0.62
+        visualizerHeightFraction = 0.48
+        visualizerOpacity = 0.78
+        visualizerBarCount = 40
     }
 
     func isSaved(_ trackID: String) -> Bool {
@@ -413,7 +447,13 @@ final class LibraryStore: ObservableObject {
             playbackSpeed: playbackSpeed,
             reverbEnabled: reverbEnabled,
             reverbAmount: reverbAmount,
-            allowYouTubeVideosAsAudio: allowYouTubeVideosAsAudio
+            allowYouTubeVideosAsAudio: allowYouTubeVideosAsAudio,
+            dislikedIDs: Array(dislikedIDs),
+            visualizerSensitivity: visualizerSensitivity,
+            visualizerSmoothness: visualizerSmoothness,
+            visualizerHeightFraction: visualizerHeightFraction,
+            visualizerOpacity: visualizerOpacity,
+            visualizerBarCount: visualizerBarCount
         )
         if let data = try? JSONEncoder().encode(state) {
             try? data.write(to: stateURL, options: .atomic)
@@ -450,5 +490,11 @@ final class LibraryStore: ObservableObject {
         reverbEnabled = state.reverbEnabled ?? (state.slowedReverbEnabled ?? false)
         reverbAmount = state.reverbAmount ?? 32.0
         allowYouTubeVideosAsAudio = state.allowYouTubeVideosAsAudio ?? true
+        dislikedIDs = Set(state.dislikedIDs ?? [])
+        visualizerSensitivity = state.visualizerSensitivity ?? 1.15
+        visualizerSmoothness = state.visualizerSmoothness ?? 0.62
+        visualizerHeightFraction = state.visualizerHeightFraction ?? 0.48
+        visualizerOpacity = state.visualizerOpacity ?? 0.78
+        visualizerBarCount = state.visualizerBarCount ?? 40
     }
 }

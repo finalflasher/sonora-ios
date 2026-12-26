@@ -12,7 +12,6 @@ struct NowPlayingView: View {
     enum BottomMode {
         case artwork
         case lyrics
-        case queue
     }
 
     @State private var mode: BottomMode = .artwork
@@ -20,6 +19,8 @@ struct NowPlayingView: View {
     @State private var dragTime: TimeInterval = 0
     @State private var showPlaylistPicker: Bool = false
     @State private var showEQSheet: Bool = false
+    @State private var showVisualizerSheet: Bool = false
+    @State private var showQueueSheet: Bool = false
     @State private var showLyricShare: Bool = false
     @State private var showLogs: Bool = false
     @State private var showMoreSheet: Bool = false
@@ -28,6 +29,7 @@ struct NowPlayingView: View {
     @State private var dismissDragY: CGFloat = 0
 
     private var accent: Color { player.accentColor }
+    private var secondaryAccent: Color { player.secondaryAccentColor }
     private var track: Track? { player.currentTrack }
 
     var body: some View {
@@ -47,21 +49,45 @@ struct NowPlayingView: View {
                 case .lyrics:
                     compactHeader(track: track)
                     lyricsSection(track: track)
-                case .queue:
-                    compactHeader(track: track)
-                    queueSection
                 }
 
-                // 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock
+                // 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock (Lyrics • EQ • AirPlay • Visualizer)
                 SwipeableNowPlayingDock(
                     mode: $mode,
                     eqActive: library.eqPreset != .flat || library.slowedEnabled || library.reverbEnabled || library.bassBoostAmount > 0,
+                    visualizerActive: library.showAudioVisualizer,
                     accent: accent,
-                    onOpenEQ: { showEQSheet = true }
+                    secondaryAccent: secondaryAccent,
+                    onOpenEQ: { showEQSheet = true },
+                    onOpenVisualizer: { showVisualizerSheet = true }
                 )
                 .padding(.horizontal, 24)
-                .padding(.top, 8)
-                .padding(.bottom, 14)
+                .padding(.top, 6)
+
+                // Subtle Swipe-Up Cue for Up Next Queue (moved below player)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showQueueSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("Up Next")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        if player.queue.count > 1 {
+                            Text("• \(player.queue.count)")
+                                .font(.system(size: 10, weight: .medium, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.45))
+                        }
+                    }
+                    .foregroundStyle(.white.opacity(0.58))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 5)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                .padding(.bottom, 6)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -78,6 +104,12 @@ struct NowPlayingView: View {
                     guard !isDraggingSlider else { return }
                     if val.translation.height > 110 {
                         dismiss()
+                    } else if val.translation.height < -60 && abs(val.translation.height) > abs(val.translation.width) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                            dismissDragY = 0
+                        }
+                        showQueueSheet = true
                     } else {
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
                             dismissDragY = 0
@@ -85,6 +117,16 @@ struct NowPlayingView: View {
                     }
                 }
         )
+        .onAppear {
+            player.visualizer.sensitivity = library.visualizerSensitivity
+            player.visualizer.smoothness = library.visualizerSmoothness
+        }
+        .onChange(of: library.visualizerSensitivity) { _, newVal in
+            player.visualizer.sensitivity = newVal
+        }
+        .onChange(of: library.visualizerSmoothness) { _, newVal in
+            player.visualizer.smoothness = newVal
+        }
         .background {
             BreathingMeshBackdrop(
                 artworkURL: track?.highResArtworkURL,
@@ -105,6 +147,34 @@ struct NowPlayingView: View {
                 .environmentObject(player)
                 .environmentObject(library)
                 .presentationDetents([.large])
+        }
+        .sheet(isPresented: $showVisualizerSheet) {
+            VisualizerSettingsSheetView()
+                .environmentObject(player)
+                .environmentObject(library)
+                .presentationDetents([.height(340)])
+                .presentationBackgroundInteraction(.enabled(upThrough: .height(340)))
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+        }
+        .sheet(isPresented: $showQueueSheet) {
+            NavigationStack {
+                queueSection
+                    .padding(.top, 8)
+                    .background((library.oledBlackMode ? Color.black : Color(red: 0.05, green: 0.05, blue: 0.07)).ignoresSafeArea())
+                    .navigationTitle("Up Next")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showQueueSheet = false }
+                                .foregroundStyle(accent)
+                        }
+                    }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(28)
+            .tint(accent)
         }
         .sheet(isPresented: $showLyricShare) {
             if let track {
@@ -231,13 +301,15 @@ struct NowPlayingView: View {
 
     @ViewBuilder
     private func artworkSection(track: Track) -> some View {
+        Spacer(minLength: 4)
+
         BeatReactiveArtworkView(
             url: track.highResArtworkURL,
             isPlaying: player.isPlaying,
             bassLevel: player.bassLevel,
             spectrumBars: player.spectrumBars,
-            accentColor: player.dominantColors.first ?? accent,
-            secondaryColor: player.dominantColors.count > 1 ? player.dominantColors[1] : .purple
+            accentColor: accent,
+            secondaryColor: secondaryAccent
         )
         .overlay(alignment: .bottom) {
             if library.showAudioVisualizer {
@@ -247,9 +319,12 @@ struct NowPlayingView: View {
                         AudioSpectrumVisualizerView(
                             visualizer: player.visualizer,
                             isPlaying: player.isPlaying,
-                            accent: accent
+                            accent: accent,
+                            secondaryAccent: secondaryAccent,
+                            barCount: library.visualizerBarCount,
+                            opacityLevel: library.visualizerOpacity
                         )
-                        .frame(height: geo.size.height * 0.48)
+                        .frame(height: geo.size.height * library.visualizerHeightFraction)
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -259,10 +334,9 @@ struct NowPlayingView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 22)
-        .padding(.top, 4)
+        .padding(.horizontal, 24)
 
-        Spacer(minLength: 8)
+        Spacer(minLength: 10)
 
         // SponsorBlock Toast Notice
         if let notice = player.sponsorSkipNotice {
@@ -380,6 +454,8 @@ struct NowPlayingView: View {
             .padding(.top, 6)
         }
 
+        Spacer(minLength: 8)
+
         // Custom Haptic Expanding Scrub Bar with SponsorBlock Markers
         VStack(spacing: 8) {
             let maxDur = max(player.duration, 1)
@@ -432,7 +508,8 @@ struct NowPlayingView: View {
             }
         }
         .padding(.horizontal, 26)
-        .padding(.top, 14)
+
+        Spacer(minLength: 10)
 
         // Refined Minimalist Transport Controls
         HStack(spacing: 52) {
@@ -477,12 +554,12 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.top, 18)
+        Spacer(minLength: 10)
 
         MinimalVolumeBar(accent: accent, hapticsEnabled: library.scrubHapticsEnabled)
             .padding(.horizontal, 26)
-            .padding(.top, 14)
-        .padding(.bottom, 6)
+
+        Spacer(minLength: 8)
     }
 
     private func compactHeader(track: Track) -> some View {
@@ -768,13 +845,16 @@ struct AirPlayPickerButton: UIViewRepresentable {
     }
 }
 
-/// 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock (Lyrics • EQ • AirPlay • Queue)
-/// Single unified gesture: releasing a swipe on Lyrics/EQ/Queue ALWAYS opens that panel (zero double-toggle!)
+/// 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock (Lyrics • EQ • AirPlay • Visualizer)
+/// Queue lives below the player (swipe up anywhere or tap Up Next) to keep the dock focused and minimal!
 struct SwipeableNowPlayingDock: View {
     @Binding var mode: NowPlayingView.BottomMode
     let eqActive: Bool
+    let visualizerActive: Bool
     let accent: Color
+    let secondaryAccent: Color
     let onOpenEQ: () -> Void
+    let onOpenVisualizer: () -> Void
 
     @State private var isDraggingPill: Bool = false
     @State private var dragX: CGFloat = 0
@@ -784,7 +864,6 @@ struct SwipeableNowPlayingDock: View {
     private var activeIndex: Int? {
         switch mode {
         case .lyrics: return 0
-        case .queue: return 3
         case .artwork: return eqActive ? 1 : nil
         }
     }
@@ -810,7 +889,14 @@ struct SwipeableNowPlayingDock: View {
                     .fill(.ultraThinMaterial)
                     .overlay(
                         Capsule()
-                            .stroke(.white.opacity(0.16), lineWidth: 0.7)
+                            .stroke(
+                                LinearGradient(
+                                    colors: [.white.opacity(0.24), .white.opacity(0.06)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.75
+                            )
                     )
                     .shadow(color: .black.opacity(0.32), radius: 14, y: 6)
 
@@ -818,9 +904,9 @@ struct SwipeableNowPlayingDock: View {
                     Capsule()
                         .fill(
                             LinearGradient(
-                                colors: [accent.opacity(0.32), accent.opacity(0.15)],
-                                startPoint: .top,
-                                endPoint: .bottom
+                                colors: [accent.opacity(0.34), secondaryAccent.opacity(0.18)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
                             )
                         )
                         .overlay(
@@ -844,7 +930,7 @@ struct SwipeableNowPlayingDock: View {
                     dockIcon("slider.vertical.3", active: isDraggingPill ? hoveredIdx == 1 : eqActive)
                     AirPlayPickerButton(accentColor: accent)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    dockIcon("list.bullet", active: isDraggingPill ? hoveredIdx == 3 : mode == .queue)
+                    dockIcon("waveform.path", active: isDraggingPill ? hoveredIdx == 3 : visualizerActive)
                 }
                 .padding(.horizontal, pad)
             }
@@ -854,7 +940,6 @@ struct SwipeableNowPlayingDock: View {
                     .onChanged { val in
                         let localX = min(max(0, val.location.x - pad), innerW)
                         let idx = min(3, max(0, Int(localX / slotW)))
-                        // Only enter swipe mode once finger moves slightly or touches non-AirPlay slot
                         if abs(val.translation.width) > 6 || idx != 2 {
                             isDraggingPill = true
                             dragX = localX
@@ -877,16 +962,12 @@ struct SwipeableNowPlayingDock: View {
                         switch idx {
                         case 0:
                             withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                                // Swipe onto Lyrics ALWAYS opens Lyrics; tap toggles
                                 mode = wasSwipe ? .lyrics : (mode == .lyrics ? .artwork : .lyrics)
                             }
                         case 1:
                             onOpenEQ()
                         case 3:
-                            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                                // Swipe onto Queue ALWAYS opens Queue; tap toggles
-                                mode = wasSwipe ? .queue : (mode == .queue ? .artwork : .queue)
-                            }
+                            onOpenVisualizer()
                         default:
                             break
                         }
@@ -1134,5 +1215,134 @@ private struct TrackActionsSheetView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+
+/// Live Real-Time Visualizer Settings Sheet — floats cleanly below artwork so you watch every slider update at 60fps!
+struct VisualizerSettingsSheetView: View {
+    @EnvironmentObject var player: AudioPlayerManager
+    @EnvironmentObject var library: LibraryStore
+    @Environment(\.dismiss) var dismiss
+
+    private var accent: Color { player.accentColor }
+    private var secondary: Color { player.secondaryAccentColor }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack {
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform.path")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(accent)
+                        .frame(width: 28, height: 28)
+                        .background(accent.opacity(0.18), in: Circle())
+                    Text("Live Visualizer")
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                }
+
+                Spacer()
+
+                Button("Reset") {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    library.resetVisualizerDefaults()
+                }
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.75))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.white.opacity(0.10), in: Capsule())
+
+                Toggle("", isOn: $library.showAudioVisualizer)
+                    .labelsHidden()
+                    .tint(accent)
+            }
+            .padding(.top, 14)
+
+            VStack(spacing: 12) {
+                liveSliderRow(
+                    title: "Sensitivity",
+                    valueText: String(format: "%.2fx", library.visualizerSensitivity),
+                    value: $library.visualizerSensitivity,
+                    range: 0.45...2.30
+                )
+
+                liveSliderRow(
+                    title: "Smoothness",
+                    valueText: "\(Int(library.visualizerSmoothness * 100))%",
+                    value: $library.visualizerSmoothness,
+                    range: 0.15...0.90
+                )
+
+                liveSliderRow(
+                    title: "Height",
+                    valueText: "\(Int(library.visualizerHeightFraction * 100))%",
+                    value: $library.visualizerHeightFraction,
+                    range: 0.24...0.85
+                )
+
+                liveSliderRow(
+                    title: "Opacity",
+                    valueText: "\(Int(library.visualizerOpacity * 100))%",
+                    value: $library.visualizerOpacity,
+                    range: 0.25...1.00
+                )
+
+                HStack(spacing: 12) {
+                    Text("Bars")
+                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 82, alignment: .leading)
+
+                    Slider(
+                        value: Binding(
+                            get: { Double(library.visualizerBarCount) },
+                            set: { library.visualizerBarCount = Int($0.rounded()) }
+                        ),
+                        in: 20...56,
+                        step: 2
+                    )
+                    .tint(secondary)
+
+                    Text("\(library.visualizerBarCount)")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(secondary)
+                        .frame(width: 46, alignment: .trailing)
+                }
+            }
+            .disabled(!library.showAudioVisualizer)
+            .opacity(library.showAudioVisualizer ? 1.0 : 0.42)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 10)
+        .background(
+            (library.oledBlackMode ? Color.black : Color(red: 0.06, green: 0.06, blue: 0.08))
+                .ignoresSafeArea()
+        )
+    }
+
+    private func liveSliderRow(
+        title: String,
+        valueText: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>
+    ) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
+                .font(.system(size: 13, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 82, alignment: .leading)
+
+            Slider(value: value, in: range)
+                .tint(accent)
+
+            Text(valueText)
+                .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(accent)
+                .frame(width: 46, alignment: .trailing)
+        }
     }
 }

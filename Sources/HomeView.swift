@@ -307,9 +307,15 @@ struct HomeView: View {
 }
 
 struct AlbumCardView: View {
+    @EnvironmentObject var player: AudioPlayerManager
+    @EnvironmentObject var library: LibraryStore
     let track: Track
     let size: CGFloat
     let onTap: () -> Void
+
+    @State private var showPlaylistPicker: Bool = false
+    @State private var showArtistSheet: Bool = false
+    @State private var showAlbumSheet: Bool = false
 
     var body: some View {
         Button(action: onTap) {
@@ -318,7 +324,7 @@ struct AlbumCardView: View {
                     .frame(width: size, height: size)
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(.white.opacity(0.08), lineWidth: 0.6)
+                            .stroke(.white.opacity(0.10), lineWidth: 0.6)
                     )
                     .shadow(color: .black.opacity(0.38), radius: 10, y: 5)
 
@@ -336,6 +342,50 @@ struct AlbumCardView: View {
             }
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            TrackContextMenuItems(
+                track: track,
+                onPlaylist: { showPlaylistPicker = true },
+                onArtist: { showArtistSheet = true },
+                onAlbum: { showAlbumSheet = true }
+            )
+        }
+        .sheet(isPresented: $showPlaylistPicker) {
+            AddToPlaylistSheet(track: track)
+                .environmentObject(library)
+                .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showArtistSheet) {
+            NavigationStack {
+                ArtistDetailView(artistName: track.artist, browseID: track.artistBrowseID)
+                    .environmentObject(player)
+                    .environmentObject(library)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showArtistSheet = false }
+                        }
+                    }
+            }
+        }
+        .sheet(isPresented: $showAlbumSheet) {
+            let albumItem = YTCollectionItem(
+                id: track.albumBrowseID ?? "",
+                title: track.album.isEmpty ? track.title : track.album,
+                subtitle: track.artist,
+                artworkURL: track.artworkURL,
+                isAlbum: true
+            )
+            NavigationStack {
+                YTCollectionDetailView(item: albumItem)
+                    .environmentObject(player)
+                    .environmentObject(library)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showAlbumSheet = false }
+                        }
+                    }
+            }
+        }
     }
 }
 

@@ -10,7 +10,7 @@ struct SonoraApp: App {
             ContentView()
                 .environmentObject(library)
                 .environmentObject(player)
-                .tint(Color(red: 0.98, green: 0.18, blue: 0.28))
+                .tint(player.accentColor)
                 .preferredColorScheme(.dark)
                 .onAppear {
                     player.attachLibrary(library)

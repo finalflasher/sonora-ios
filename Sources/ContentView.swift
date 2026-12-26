@@ -83,8 +83,8 @@ struct FloatingLiquidTabBar: View {
                             .fill(
                                 LinearGradient(
                                     colors: [
-                                        player.accentColor.opacity(isDragging ? 0.24 : 0.16),
-                                        .white.opacity(isDragging ? 0.14 : 0.08)
+                                        player.accentColor.opacity(isDragging ? 0.28 : 0.18),
+                                        player.secondaryAccentColor.opacity(isDragging ? 0.18 : 0.10)
                                     ],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
@@ -437,8 +437,17 @@ struct TrackRowView: View {
                     library.toggleFavorite(track)
                 } label: {
                     Label(
-                        library.isFavorite(track.id) ? "Remove Favorite" : "Favorite",
+                        library.isFavorite(track.id) ? "Remove Like" : "Like",
                         systemImage: library.isFavorite(track.id) ? "heart.slash" : "heart"
+                    )
+                }
+
+                Button {
+                    library.toggleDislike(track)
+                } label: {
+                    Label(
+                        library.isDisliked(track.id) ? "Undo Dislike" : "Dislike",
+                        systemImage: library.isDisliked(track.id) ? "hand.thumbsdown.fill" : "hand.thumbsdown"
                     )
                 }
 
@@ -483,6 +492,14 @@ struct TrackRowView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: onPlay)
+        .contextMenu {
+            TrackContextMenuItems(
+                track: track,
+                onPlaylist: { showPlaylistPicker = true },
+                onArtist: { showArtistSheet = true },
+                onAlbum: { showAlbumSheet = true }
+            )
+        }
         .sheet(isPresented: $showPlaylistPicker) {
             AddToPlaylistSheet(track: track)
                 .environmentObject(library)
@@ -522,6 +539,91 @@ struct TrackRowView: View {
     }
 }
 
+struct TrackContextMenuItems: View {
+    @EnvironmentObject var player: AudioPlayerManager
+    @EnvironmentObject var library: LibraryStore
+    let track: Track
+    let onPlaylist: () -> Void
+    let onArtist: () -> Void
+    var onAlbum: (() -> Void)? = nil
+
+    var body: some View {
+        Button {
+            player.playNext(track)
+        } label: {
+            Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
+        }
+
+        Button {
+            player.addToQueue(track)
+        } label: {
+            Label("Add to Queue", systemImage: "text.append")
+        }
+
+        Divider()
+
+        if library.isDownloaded(track.id) {
+            Button(role: .destructive) {
+                library.removeDownload(track.id)
+            } label: {
+                Label("Remove Download", systemImage: "trash")
+            }
+        } else {
+            Button {
+                library.downloadTrack(track)
+            } label: {
+                Label("Download Offline", systemImage: "arrow.down.circle")
+            }
+        }
+
+        Button {
+            library.toggleFavorite(track)
+        } label: {
+            Label(
+                library.isFavorite(track.id) ? "Remove Like" : "Like",
+                systemImage: library.isFavorite(track.id) ? "heart.slash" : "heart"
+            )
+        }
+
+        Button {
+            library.toggleDislike(track)
+        } label: {
+            Label(
+                library.isDisliked(track.id) ? "Undo Dislike" : "Dislike",
+                systemImage: library.isDisliked(track.id) ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+            )
+        }
+
+        Button {
+            onPlaylist()
+        } label: {
+            Label("Add to Playlist", systemImage: "music.note.list")
+        }
+
+        Divider()
+
+        Button {
+            onArtist()
+        } label: {
+            Label("Go to Artist", systemImage: "music.mic")
+        }
+
+        if let onAlbum, !track.album.isEmpty || track.albumBrowseID != nil {
+            Button {
+                onAlbum()
+            } label: {
+                Label("Go to Album", systemImage: "square.stack")
+            }
+        }
+
+        if let shareURL = URL(string: "https://music.youtube.com/watch?v=\(track.id)") {
+            ShareLink(item: shareURL, subject: Text(track.title), message: Text("\(track.title) — \(track.artist)")) {
+                Label("Share Song", systemImage: "square.and.arrow.up")
+            }
+        }
+    }
+}
+
 struct AddToPlaylistSheet: View {
     @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) var dismiss
@@ -552,7 +654,7 @@ struct AddToPlaylistSheet: View {
                             } label: {
                                 HStack {
                                     Image(systemName: "music.note.list")
-                                        .foregroundStyle(Color(red: 0.98, green: 0.18, blue: 0.28))
+                                        .foregroundStyle(.tint)
                                     Text(pl.name)
                                         .foregroundStyle(.white)
                                     Spacer()

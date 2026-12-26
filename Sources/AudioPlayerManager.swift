@@ -32,6 +32,7 @@ final class AudioPlayerManager: ObservableObject {
     private var engineFFT: RealTimeFFTProcessor?
     @Published var dominantColors: [Color] = ArtworkColorExtractor.defaultTheme.palette
     @Published var accentColor: Color = ArtworkColorExtractor.defaultTheme.accent
+    @Published var secondaryAccentColor: Color = ArtworkColorExtractor.defaultTheme.secondaryAccent
     @Published var deepTintColor: Color = ArtworkColorExtractor.defaultTheme.deepTint
 
     // Audio / Video Mode
@@ -1373,9 +1374,12 @@ final class AudioPlayerManager: ObservableObject {
     private func loadLockScreenArtworkAndPalette(for track: Track) {
         if let cached = artworkImageCache[track.id] {
             let theme = ArtworkColorExtractor.extractMonotoneTheme(from: cached)
-            self.dominantColors = theme.palette
-            self.accentColor = theme.accent
-            self.deepTintColor = theme.deepTint
+            withAnimation(.easeInOut(duration: 0.45)) {
+                self.dominantColors = theme.palette
+                self.accentColor = theme.accent
+                self.secondaryAccentColor = theme.secondaryAccent
+                self.deepTintColor = theme.deepTint
+            }
             updateNowPlayingInfo()
             return
         }
@@ -1429,6 +1433,7 @@ final class AudioPlayerManager: ObservableObject {
                         withAnimation(.easeInOut(duration: 0.45)) {
                             self.dominantColors = theme.palette
                             self.accentColor = theme.accent
+                            self.secondaryAccentColor = theme.secondaryAccent
                             self.deepTintColor = theme.deepTint
                         }
                         self.updateNowPlayingInfo()

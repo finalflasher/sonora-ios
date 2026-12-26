@@ -174,7 +174,7 @@ struct YTCollectionDetailView: View {
 
     @State private var tracks: [Track] = []
     @State private var isLoading: Bool = true
-    private let accent = Color(red: 0.98, green: 0.18, blue: 0.28)
+    private var accent: Color { player.accentColor }
 
     var body: some View {
         ScrollView(showsIndicators: false) {
