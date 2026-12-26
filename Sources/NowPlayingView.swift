@@ -31,33 +31,13 @@ struct NowPlayingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Top Drag Handle + Audio/Video 1-Tap Toggle
-            VStack(spacing: 12) {
-                Capsule()
-                    .fill(.white.opacity(0.30))
-                    .frame(width: 38, height: 4.5)
-                    .padding(.top, 8)
-                    .onTapGesture { dismiss() }
-
-                if mode == .artwork {
-                    HStack {
-                        Spacer()
-                        HStack(spacing: 2) {
-                            modePillButton(title: "Audio", icon: "waveform", active: !player.isVideoMode) {
-                                player.setVideoMode(false)
-                            }
-                            modePillButton(title: "Video", icon: "play.rectangle.fill", active: player.isVideoMode) {
-                                player.setVideoMode(true)
-                            }
-                        }
-                        .padding(3)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.7))
-                        Spacer()
-                    }
-                }
-            }
-            .padding(.bottom, 6)
+            // Clean Apple Music Top Grabber (zero wasted top void, audio-only)
+            Capsule()
+                .fill(.white.opacity(0.32))
+                .frame(width: 38, height: 4.5)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+                .onTapGesture { dismiss() }
 
             if let track {
                 switch mode {
@@ -71,40 +51,16 @@ struct NowPlayingView: View {
                     queueSection
                 }
 
-                // Bottom Liquid Glass Mode Dock (Lyrics • EQ • AirPlay • Queue)
-                HStack(spacing: 0) {
-                    dockButton(icon: "quote.bubble", active: mode == .lyrics) {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
-                            mode = (mode == .lyrics) ? .artwork : .lyrics
-                        }
-                    }
-
-                    Spacer()
-
-                    dockButton(icon: "slider.vertical.3", active: library.eqPreset != .flat || library.slowedReverbEnabled || library.bassBoostAmount > 0) {
-                        showEQSheet = true
-                    }
-
-                    Spacer()
-
-                    AirPlayPickerButton(accentColor: accent)
-                        .frame(width: 42, height: 36)
-
-                    Spacer()
-
-                    dockButton(icon: "list.bullet", active: mode == .queue) {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
-                            mode = (mode == .queue) ? .artwork : .queue
-                        }
-                    }
-                }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 6)
-                .background(.ultraThinMaterial.opacity(0.75), in: Capsule())
-                .overlay(Capsule().stroke(.white.opacity(0.12), lineWidth: 0.7))
-                .padding(.horizontal, 26)
-                .padding(.top, 6)
-                .padding(.bottom, 18)
+                // 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock
+                SwipeableNowPlayingDock(
+                    mode: $mode,
+                    eqActive: library.eqPreset != .flat || library.slowedReverbEnabled || library.bassBoostAmount > 0,
+                    accent: accent,
+                    onOpenEQ: { showEQSheet = true }
+                )
+                .padding(.horizontal, 24)
+                .padding(.top, 8)
+                .padding(.bottom, 14)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -232,48 +188,29 @@ struct NowPlayingView: View {
 
     @ViewBuilder
     private func artworkSection(track: Track) -> some View {
-        Spacer(minLength: 4)
+        BeatReactiveArtworkView(
+            url: track.highResArtworkURL,
+            isPlaying: player.isPlaying,
+            bassLevel: player.bassLevel,
+            spectrumBars: player.spectrumBars,
+            accentColor: player.dominantColors.first ?? accent,
+            secondaryColor: player.dominantColors.count > 1 ? player.dominantColors[1] : .purple
+        )
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 22)
+        .padding(.top, 4)
 
-        if player.isVideoMode {
-            ZStack {
-                if let vp = player.videoPlayer {
-                    VideoPlayer(player: vp)
-                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .stroke(.white.opacity(0.18), lineWidth: 1)
-                        )
-                        .shadow(color: .black.opacity(0.55), radius: 22, y: 10)
-                } else {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(.black.opacity(0.45))
-                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                        .overlay {
-                            VStack(spacing: 10) {
-                                ProgressView().tint(.white)
-                                Text("Loading Music Video...")
-                                    .font(.caption)
-                                    .foregroundStyle(.white.opacity(0.75))
-                            }
-                        }
-                }
-            }
-            .padding(.horizontal, 20)
-        } else {
-            BeatReactiveArtworkView(
-                url: track.highResArtworkURL,
+        if library.showAudioVisualizer {
+            AudioSpectrumVisualizerView(
+                bars: player.spectrumBars,
                 isPlaying: player.isPlaying,
-                bassLevel: player.bassLevel,
-                spectrumBars: player.spectrumBars,
-                accentColor: player.dominantColors.first ?? accent,
-                secondaryColor: player.dominantColors.count > 1 ? player.dominantColors[1] : .purple
+                accent: accent
             )
-            .frame(maxWidth: 340)
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 26)
+            .padding(.top, 14)
         }
 
-        Spacer(minLength: 10)
+        Spacer(minLength: 8)
 
         // SponsorBlock Toast Notice
         if let notice = player.sponsorSkipNotice {
@@ -797,7 +734,148 @@ struct AirPlayPickerButton: UIViewRepresentable {
     }
 }
 
-/// Sleek Apple Music-style minimalist volume bar (zero clunky UIKit white circle thumb)
+/// 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock (Artwork • Lyrics • EQ • AirPlay • Queue)
+struct SwipeableNowPlayingDock: View {
+    @Binding var mode: NowPlayingView.BottomMode
+    let eqActive: Bool
+    let accent: Color
+    let onOpenEQ: () -> Void
+
+    @State private var isDraggingPill: Bool = false
+    @State private var dragX: CGFloat = 0
+    @State private var hoveredIdx: Int = -1
+    @State private var lastHapticIdx: Int = -1
+
+    private var activeIndex: Int? {
+        switch mode {
+        case .lyrics: return 0
+        case .queue: return 3
+        case .artwork: return eqActive ? 1 : nil
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let pad: CGFloat = 5
+            let innerW = max(1, geo.size.width - pad * 2)
+            let slotW = innerW / 4.0
+            let indicatorIdx: Int? = isDraggingPill
+                ? (hoveredIdx >= 0 ? hoveredIdx : activeIndex)
+                : activeIndex
+            let indicatorX: CGFloat = {
+                if isDraggingPill {
+                    return pad + min(max(0, dragX - slotW / 2), innerW - slotW)
+                }
+                guard let idx = indicatorIdx else { return pad }
+                return pad + CGFloat(idx) * slotW
+            }()
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        Capsule()
+                            .stroke(.white.opacity(0.16), lineWidth: 0.7)
+                    )
+                    .shadow(color: .black.opacity(0.32), radius: 14, y: 6)
+
+                if indicatorIdx != nil || isDraggingPill {
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [accent.opacity(0.30), accent.opacity(0.14)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(accent.opacity(0.45), lineWidth: 0.8)
+                        )
+                        .frame(width: slotW, height: geo.size.height - pad * 2)
+                        .scaleEffect(x: isDraggingPill ? 1.07 : 1.0, y: isDraggingPill ? 1.08 : 1.0)
+                        .offset(x: indicatorX)
+                        .animation(
+                            isDraggingPill
+                                ? .interactiveSpring(response: 0.14, dampingFraction: 0.86)
+                                : .spring(response: 0.34, dampingFraction: 0.78),
+                            value: indicatorX
+                        )
+                        .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isDraggingPill)
+                }
+
+                HStack(spacing: 0) {
+                    dockSlot(icon: "quote.bubble", active: (isDraggingPill ? hoveredIdx == 0 : mode == .lyrics)) {
+                        toggleMode(.lyrics)
+                    }
+                    dockSlot(icon: "slider.vertical.3", active: (isDraggingPill ? hoveredIdx == 1 : eqActive)) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onOpenEQ()
+                    }
+                    AirPlayPickerButton(accentColor: accent)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    dockSlot(icon: "list.bullet", active: (isDraggingPill ? hoveredIdx == 3 : mode == .queue)) {
+                        toggleMode(.queue)
+                    }
+                }
+                .padding(.horizontal, pad)
+            }
+            .contentShape(Capsule())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 10)
+                    .onChanged { val in
+                        let localX = min(max(0, val.location.x - pad), innerW)
+                        let idx = min(3, max(0, Int(localX / slotW)))
+                        isDraggingPill = true
+                        dragX = localX
+                        if idx != lastHapticIdx {
+                            lastHapticIdx = idx
+                            hoveredIdx = idx
+                            UISelectionFeedbackGenerator().selectionChanged()
+                        }
+                    }
+                    .onEnded { val in
+                        let localX = min(max(0, val.location.x - pad), innerW)
+                        let idx = min(3, max(0, Int(localX / slotW)))
+                        isDraggingPill = false
+                        hoveredIdx = -1
+                        lastHapticIdx = -1
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        switch idx {
+                        case 0: toggleMode(.lyrics)
+                        case 1: onOpenEQ()
+                        case 3: toggleMode(.queue)
+                        default:
+                            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                                mode = .artwork
+                            }
+                        }
+                    }
+            )
+        }
+        .frame(height: 50)
+    }
+
+    private func toggleMode(_ target: NowPlayingView.BottomMode) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+            mode = (mode == target) ? .artwork : target
+        }
+    }
+
+    private func dockSlot(icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? accent : .white.opacity(0.72))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Buttery-smooth Apple Music-style volume bar synced to both hardware volume buttons & touch scrubbing
 struct MinimalVolumeBar: View {
     let accent: Color
     let hapticsEnabled: Bool
@@ -806,6 +884,7 @@ struct MinimalVolumeBar: View {
     @State private var isDragging: Bool = false
     @State private var lastTick: Int = -1
     @State private var volumeObserver: NSKeyValueObservation?
+    @State private var notifObserver: NSObjectProtocol?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -825,11 +904,12 @@ struct MinimalVolumeBar: View {
                         .frame(height: barH)
 
                     Capsule()
-                        .fill(isDragging ? accent : .white.opacity(0.86))
+                        .fill(isDragging ? accent : .white.opacity(0.88))
                         .frame(width: fillW, height: barH)
                 }
                 .frame(maxHeight: .infinity)
-                .animation(.spring(response: 0.20, dampingFraction: 0.78), value: isDragging)
+                .animation(.spring(response: 0.22, dampingFraction: 0.84), value: isDragging)
+                .animation(isDragging ? nil : .spring(response: 0.22, dampingFraction: 0.88), value: volume)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -862,12 +942,30 @@ struct MinimalVolumeBar: View {
                 .frame(width: 16)
         }
         .onAppear {
+            SystemVolumeBridge.ensureMounted()
             volume = AVAudioSession.sharedInstance().outputVolume
             volumeObserver = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { _, change in
                 if let newVal = change.newValue {
                     Task { @MainActor in
                         if !isDragging {
-                            volume = newVal
+                            withAnimation(.spring(response: 0.20, dampingFraction: 0.86)) {
+                                volume = newVal
+                            }
+                        }
+                    }
+                }
+            }
+            notifObserver = NotificationCenter.default.addObserver(
+                forName: NSNotification.Name("AVSystemController_SystemVolumeDidChangeNotification"),
+                object: nil,
+                queue: .main
+            ) { note in
+                if let v = note.userInfo?["AVSystemController_AudioVolumeNotificationParameter"] as? Float {
+                    Task { @MainActor in
+                        if !isDragging {
+                            withAnimation(.spring(response: 0.20, dampingFraction: 0.86)) {
+                                volume = v
+                            }
                         }
                     }
                 }
@@ -876,20 +974,38 @@ struct MinimalVolumeBar: View {
         .onDisappear {
             volumeObserver?.invalidate()
             volumeObserver = nil
+            if let obs = notifObserver {
+                NotificationCenter.default.removeObserver(obs)
+                notifObserver = nil
+            }
         }
     }
 }
 
 private enum SystemVolumeBridge {
     private static let hiddenVolumeView: MPVolumeView = {
-        let v = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
+        let v = MPVolumeView(frame: CGRect(x: -100, y: -100, width: 10, height: 10))
+        v.alpha = 0.0001
+        v.isUserInteractionEnabled = false
         return v
     }()
 
+    static func ensureMounted() {
+        DispatchQueue.main.async {
+            guard hiddenVolumeView.superview == nil else { return }
+            if let scene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene,
+               let window = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first {
+                window.addSubview(hiddenVolumeView)
+            }
+        }
+    }
+
     static func setVolume(_ value: Float) {
         DispatchQueue.main.async {
+            ensureMounted()
             if let slider = hiddenVolumeView.subviews.first(where: { $0 is UISlider }) as? UISlider {
-                slider.value = min(1, max(0, value))
+                slider.setValue(min(1, max(0, value)), animated: false)
+                slider.sendActions(for: .touchUpInside)
             }
         }
     }

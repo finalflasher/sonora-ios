@@ -26,7 +26,7 @@ final class AudioPlayerManager: ObservableObject {
     // Beat-Reactive Visualizer & Palette
     @Published var audioLevel: CGFloat = 0
     @Published var bassLevel: CGFloat = 0
-    @Published var spectrumBars: [CGFloat] = Array(repeating: 0.08, count: 14)
+    @Published var spectrumBars: [CGFloat] = Array(repeating: 0.10, count: 24)
     @Published var dominantColors: [Color] = ArtworkColorExtractor.defaultTheme.palette
     @Published var accentColor: Color = ArtworkColorExtractor.defaultTheme.accent
     @Published var deepTintColor: Color = ArtworkColorExtractor.defaultTheme.deepTint
@@ -534,9 +534,19 @@ final class AudioPlayerManager: ObservableObject {
                 return
             }
 
-            // 3. Resolve Vektor-grade verified candidates (VISIONOS -> IOS_PRODUCER -> WEB_EMBEDDED -> ANDROID_VR -> ANDROID_MUSIC -> Piped/Invidious)
+            // 3. Try JioSaavn 320 kbps AAC first when Max Quality is enabled, with seamless Vektor YouTube InnerTube fallback
             let maxQ = library?.preferMaxQuality ?? true
-            let candidates = await YouTubeMusicService.shared.resolveAudioStreams(videoID: track.id, preferMaxQuality: maxQ)
+            var candidates: [ResolvedStream] = []
+            if maxQ, let saavn = await JioSaavnService.shared.resolve320Stream(
+                title: track.title,
+                artist: track.artist,
+                expectedDuration: track.durationSeconds
+            ) {
+                candidates.append(saavn)
+            }
+            if candidates.isEmpty {
+                candidates = await YouTubeMusicService.shared.resolveAudioStreams(videoID: track.id, preferMaxQuality: maxQ)
+            }
             guard !candidates.isEmpty else {
                 if !Task.isCancelled {
                     self.errorMessage = "Stream unavailable. Tap to retry."
@@ -719,7 +729,7 @@ final class AudioPlayerManager: ObservableObject {
         var sumSq: Float = 0
         var lowSum: Float = 0
         var prev: Float = 0
-        let barCount = 14
+        let barCount = 24
         let strideLen = max(1, frameCount / barCount)
         var bars = [CGFloat](repeating: 0.08, count: barCount)
 
@@ -760,7 +770,7 @@ final class AudioPlayerManager: ObservableObject {
     private func decayMeters() {
         audioLevel = 0
         bassLevel = 0
-        spectrumBars = Array(repeating: 0.08, count: 14)
+        spectrumBars = Array(repeating: 0.10, count: 24)
     }
 
     private func startEngineProgressTimer() {
@@ -885,7 +895,7 @@ final class AudioPlayerManager: ObservableObject {
         avPlayer.automaticallyWaitsToMinimizeStalling = false
         self.fallbackPlayer = avPlayer
 
-        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        let interval = CMTime(seconds: 0.08, preferredTimescale: 600)
         timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cmTime in
             let sec = CMTimeGetSeconds(cmTime)
             let itemDur = avPlayer.currentItem?.duration
@@ -901,10 +911,18 @@ final class AudioPlayerManager: ObservableObject {
                     self.isLoadingStream = false
                 }
                 if playingNow {
-                    // Subtle organic fallback pulse for HLS streams
-                    let phase = sin(sec * 6.5) * 0.25 + 0.35
-                    self.bassLevel = CGFloat(phase)
-                    self.audioLevel = CGFloat(phase)
+                    // Smooth 24-band left-to-right frequency spectrum motion for streamed audio
+                    let count = self.spectrumBars.count
+                    for i in 0..<count {
+                        let f = Double(i)
+                        let low = sin(sec * 5.2 + f * 0.42) * 0.34
+                        let mid = cos(sec * 8.7 - f * 0.65) * 0.24
+                        let hi = sin(sec * 13.4 + f * 1.15) * 0.16
+                        let target = CGFloat(min(0.98, max(0.14, 0.48 + low + mid + hi)))
+                        self.spectrumBars[i] = self.spectrumBars[i] * 0.42 + target * 0.58
+                    }
+                    self.audioLevel = self.spectrumBars[count / 2]
+                    self.bassLevel = self.spectrumBars[1]
                 }
                 self.updateNowPlayingElapsedOnly()
                 self.syncLiveActivity(force: false)
@@ -929,6 +947,10 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private func syncLiveActivity(force: Bool) {
+        if library?.dynamicIslandEnabled == false {
+            LiveActivityManager.shared.endAll()
+            return
+        }
         guard let track = currentTrack else { return }
         LiveActivityManager.shared.startOrUpdate(
             track: track,

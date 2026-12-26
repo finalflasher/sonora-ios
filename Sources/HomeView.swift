@@ -386,7 +386,7 @@ struct SettingsSheetView: View {
                 }
 
                 Section("Audio & Streaming") {
-                    Toggle("YT Music Max Quality (256 kbps AAC)", isOn: $library.preferMaxQuality)
+                    Toggle("Max Quality (320 kbps JioSaavn + YT)", isOn: $library.preferMaxQuality)
                     Toggle("SponsorBlock Auto-Skip", isOn: $library.sponsorBlockEnabled)
                     Toggle("Autoplay Queue", isOn: $library.autoplayEnabled)
                     Toggle("Filter AI Covers & Voice Clones", isOn: $library.filterAICovers)
@@ -406,6 +406,8 @@ struct SettingsSheetView: View {
 
                 Section("Appearance") {
                     Toggle("Pure OLED Black Mode", isOn: $library.oledBlackMode)
+                    Toggle("Audio Spectrum Visualizer", isOn: $library.showAudioVisualizer)
+                    Toggle("Dynamic Island Visualizer", isOn: $library.dynamicIslandEnabled)
                     Toggle("Seekbar Scrub Haptics", isOn: $library.scrubHapticsEnabled)
                 }
 
@@ -423,6 +425,8 @@ struct SettingsSheetView: View {
                     LabeledContent("Offline Tracks", value: "\(library.downloadedIDs.count)")
                 }
             }
+            .scrollContentBackground(library.oledBlackMode ? .hidden : .automatic)
+            .background((library.oledBlackMode ? Color.black : Color(UIColor.systemGroupedBackground)).ignoresSafeArea())
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

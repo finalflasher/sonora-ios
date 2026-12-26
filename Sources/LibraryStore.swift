@@ -19,6 +19,8 @@ final class LibraryStore: ObservableObject {
     @Published var filterAICovers: Bool = true { didSet { saveState() } }
     @Published var autoplayEnabled: Bool = true { didSet { saveState() } }
     @Published var oledBlackMode: Bool = false { didSet { saveState() } }
+    @Published var showAudioVisualizer: Bool = true { didSet { saveState() } }
+    @Published var dynamicIslandEnabled: Bool = true { didSet { saveState() } }
     @Published var scrubHapticsEnabled: Bool = true { didSet { saveState() } }
     @Published var sponsorBlockEnabled: Bool = true { didSet { saveState() } }
     @Published var preferMaxQuality: Bool = true { didSet { saveState() } }
@@ -37,6 +39,8 @@ final class LibraryStore: ObservableObject {
         var filterAICovers: Bool
         var autoplayEnabled: Bool
         var oledBlackMode: Bool?
+        var showAudioVisualizer: Bool?
+        var dynamicIslandEnabled: Bool?
         var scrubHapticsEnabled: Bool?
         var sponsorBlockEnabled: Bool?
         var preferMaxQuality: Bool?
@@ -280,6 +284,8 @@ final class LibraryStore: ObservableObject {
             filterAICovers: filterAICovers,
             autoplayEnabled: autoplayEnabled,
             oledBlackMode: oledBlackMode,
+            showAudioVisualizer: showAudioVisualizer,
+            dynamicIslandEnabled: dynamicIslandEnabled,
             scrubHapticsEnabled: scrubHapticsEnabled,
             sponsorBlockEnabled: sponsorBlockEnabled,
             preferMaxQuality: preferMaxQuality,
@@ -307,6 +313,8 @@ final class LibraryStore: ObservableObject {
         filterAICovers = state.filterAICovers
         autoplayEnabled = state.autoplayEnabled
         oledBlackMode = state.oledBlackMode ?? false
+        showAudioVisualizer = state.showAudioVisualizer ?? true
+        dynamicIslandEnabled = state.dynamicIslandEnabled ?? true
         scrubHapticsEnabled = state.scrubHapticsEnabled ?? true
         sponsorBlockEnabled = state.sponsorBlockEnabled ?? true
         preferMaxQuality = state.preferMaxQuality ?? true
