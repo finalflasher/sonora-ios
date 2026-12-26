@@ -269,7 +269,7 @@ struct TrackCollectionDetailView: View {
                                     }
                                 } label: {
                                     Label("Play", systemImage: "play.fill")
-                                        .font(.subheadline.bold())
+                                        .font(.subheadline.weight(.semibold))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 11)
                                         .background(Color.white, in: Capsule())
@@ -285,7 +285,7 @@ struct TrackCollectionDetailView: View {
                                     }
                                 } label: {
                                     Label("Shuffle", systemImage: "shuffle")
-                                        .font(.subheadline.bold())
+                                        .font(.subheadline.weight(.semibold))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 11)
                                         .background(.ultraThinMaterial, in: Capsule())
@@ -301,6 +301,7 @@ struct TrackCollectionDetailView: View {
                                 }
                                 .buttonStyle(.plain)
 
+                                if !isDownloadsView {
                                 Button {
                                     library.downloadAll(tracks)
                                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -316,6 +317,7 @@ struct TrackCollectionDetailView: View {
                                         )
                                 }
                                 .buttonStyle(.plain)
+                                }
                             }
 
                             if library.bulkDownloadTotal > 0 {
@@ -335,7 +337,7 @@ struct TrackCollectionDetailView: View {
 
                     Section {
                         ForEach(tracks) { track in
-                            TrackRowView(track: track) {
+                            TrackRowView(track: track, showsDownloadButton: !isDownloadsView) {
                                 player.play(track: track, in: tracks)
                             }
                         }
@@ -363,190 +365,50 @@ struct TrackCollectionDetailView: View {
 
     private var downloadsStorageCard: some View {
         let usedBytes = library.totalDownloadsBytes
-        let freeBytes = library.deviceAvailableStorageBytes
         let totalBytes = max(1, library.deviceTotalStorageBytes)
         let usedFraction = min(1.0, max(0.0, Double(usedBytes) / Double(totalBytes)))
-        let otherUsedFraction = min(1.0, max(0.0, Double(max(0, totalBytes - freeBytes - usedBytes)) / Double(totalBytes)))
-        let estMore = library.estimatedAdditionalSongsCount
-        let avgStr = LibraryStore.formatBytes(library.averageSongBytes)
-        let secondary = player.secondaryAccentColor
 
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Image(systemName: "internaldrive.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .frame(width: 30, height: 30)
-                    .background(accent.opacity(0.18), in: Circle())
-                    .overlay(Circle().stroke(accent.opacity(0.34), lineWidth: 0.6))
-
-                VStack(alignment: .leading, spacing: 1) {
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Offline Storage")
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        .font(.headline)
                         .foregroundStyle(.white)
-                    Text("Avg ~\(avgStr)/song")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.55))
+                    Text("\(library.formattedTotalDownloadsSize) used • \(library.downloadedIDs.count) songs")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-
                 Spacer()
-
                 if !library.downloadedIDs.isEmpty {
-                    Button {
+                    Button("Clear All", role: .destructive) {
                         showClearAllConfirm = true
-                    } label: {
-                        Text("Clear All")
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.9))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay(Capsule().fill(Color.red.opacity(0.22)))
-                            .overlay(Capsule().stroke(Color.red.opacity(0.40), lineWidth: 0.6))
                     }
+                    .font(.subheadline.weight(.medium))
                     .buttonStyle(.plain)
                 }
             }
 
-            // Apple Liquid Glass Frosted Pill Metric Chips
-            HStack(spacing: 8) {
-                storageGlassPill(
-                    title: "USED",
-                    value: library.formattedTotalDownloadsSize,
-                    subtitle: "\(library.downloadedIDs.count) songs",
-                    tint: accent
-                )
-
-                storageGlassPill(
-                    title: "FREE",
-                    value: library.formattedAvailableStorage,
-                    subtitle: "iPhone",
-                    tint: .white
-                )
-
-                storageGlassPill(
-                    title: "CAN FIT",
-                    value: "~\(estMore.formatted())",
-                    subtitle: "songs",
-                    tint: secondary
-                )
-            }
-
-            // Frosted Glass Capsule Storage Bar with 2-Contrast Monotone Gradient
             GeometryReader { geo in
-                let w = max(1, geo.size.width)
-                let otherW = w * CGFloat(otherUsedFraction)
-                let sonoraW = max(usedBytes > 0 ? 6 : 0, w * CGFloat(usedFraction))
                 ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.10))
                     Capsule()
-                        .fill(.white.opacity(0.10))
-                        .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.5))
-                    HStack(spacing: 1.5) {
-                        if otherW > 0 {
-                            Rectangle()
-                                .fill(.white.opacity(0.32))
-                                .frame(width: otherW)
-                        }
-                        if sonoraW > 0 {
-                            Rectangle()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [accent, secondary],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                )
-                                .frame(width: sonoraW)
-                        }
-                    }
-                    .clipShape(Capsule())
+                        .fill(accent)
+                        .frame(width: max(usedBytes > 0 ? 6 : 0, geo.size.width * CGFloat(usedFraction)))
                 }
             }
-            .frame(height: 8)
+            .frame(height: 5)
+            .animation(.easeInOut(duration: 0.35), value: usedFraction)
 
-            HStack(spacing: 14) {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(LinearGradient(colors: [accent, secondary], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 7, height: 7)
-                    Text("Sonora Offline")
-                }
-                HStack(spacing: 5) {
-                    Circle().fill(.white.opacity(0.35)).frame(width: 7, height: 7)
-                    Text("Other Apps")
-                }
-                Spacer()
-            }
-            .font(.system(size: 11, weight: .medium, design: .rounded))
-            .foregroundStyle(.white.opacity(0.62))
+            Text("\(library.formattedAvailableStorage) free on iPhone")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .padding(16)
-        .background {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 26, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    accent.opacity(0.14),
-                                    secondary.opacity(0.07),
-                                    Color.clear
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                )
-        }
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .stroke(
-                    LinearGradient(
-                        colors: [.white.opacity(0.28), .white.opacity(0.06)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.85
-                )
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(.white.opacity(0.10), lineWidth: 0.7)
         )
-        .shadow(color: .black.opacity(0.36), radius: 16, y: 8)
     }
 
-    private func storageGlassPill(title: String, value: String, subtitle: String, tint: Color) -> some View {
-        VStack(spacing: 2) {
-            Text(title)
-                .font(.system(size: 9, weight: .bold, design: .rounded))
-                .tracking(0.6)
-                .foregroundStyle(.white.opacity(0.55))
-            Text(value)
-                .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundStyle(tint)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            Text(subtitle)
-                .font(.system(size: 10, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.55))
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 10)
-        .background {
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .overlay(Capsule().fill(tint.opacity(0.10)))
-        }
-        .overlay(
-            Capsule()
-                .stroke(
-                    LinearGradient(
-                        colors: [.white.opacity(0.26), .white.opacity(0.06)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.7
-                )
-        )
-    }
 }
