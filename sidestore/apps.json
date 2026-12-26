@@ -20,6 +20,15 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "3.1.0",
+          "buildVersion": "21",
+          "date": "2026-12-26T20:05:08Z",
+          "localizedDescription": "Sonora v3.1.0 (Build 21)",
+          "downloadURL": "https://github.com/finalflasher/sonora-ios/releases/download/v3.1.0/Sonora.ipa",
+          "size": 1169639,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "3.0.1",
           "buildVersion": "20",
           "date": "2026-12-26T19:45:48Z",
@@ -143,15 +152,6 @@
           "localizedDescription": "Sonora v1.1.0 (Build 2)",
           "downloadURL": "https://github.com/finalflasher/sonora-ios/releases/download/v1.1.0/Sonora.ipa",
           "size": 590961,
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "1.0.0",
-          "buildVersion": "1",
-          "date": "2026-12-24T20:31:43Z",
-          "localizedDescription": "Sonora v1.0.0 (Build 1) \u2014 Initial release with Apple Music UI, ad-free YouTube Music streaming, synced lyrics, offline M4A downloads, custom playlists, and AI-cover filter.",
-          "downloadURL": "https://github.com/finalflasher/sonora-ios/releases/download/v1.0.0/Sonora.ipa",
-          "size": 429074,
           "minOSVersion": "17.0"
         }
       ]
