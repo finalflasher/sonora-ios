@@ -20,6 +20,15 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "2.3.0",
+          "buildVersion": "8",
+          "date": "2026-12-26T13:05:22Z",
+          "localizedDescription": "Sonora v2.3.0 (Build 8)",
+          "downloadURL": "https://github.com/finalflasher/sonora-ios/releases/download/v2.3.0/Sonora.ipa",
+          "size": 946373,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "2.2.0",
           "buildVersion": "7",
           "date": "2026-12-26T12:02:40Z",
