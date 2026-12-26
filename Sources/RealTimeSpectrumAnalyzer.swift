@@ -4,76 +4,102 @@ import MediaToolbox
 import Accelerate
 import SwiftUI
 
-/// Isolated ObservableObject with 60fps spring-damped stabilization so bars glide like silk with ZERO jitter!
+/// Isolated 60fps FIFO-paced ObservableObject for silky-smooth, stabilized real-time spectrum bars.
+/// Consumes bursty MTAudioProcessingTap / AVAudioEngine FFT slices at an exact 60fps cadence (16.6ms)!
 @MainActor
 final class VisualizerModel: ObservableObject {
     @Published var bars: [CGFloat] = Array(repeating: 0.04, count: 40)
     @Published var isRealFFTActive: Bool = false
 
-    private var targetBars: [CGFloat] = Array(repeating: 0.04, count: 40)
-    private var smoothTimer: Timer?
+    private var frameQueue: [[CGFloat]] = []
+    private var currentTarget: [CGFloat] = Array(repeating: 0.04, count: 40)
+    private var displayTimer: Timer?
     private var lastSignalTime: CFAbsoluteTime = 0
 
-    func update(bars newBars: [CGFloat], realFFT: Bool) {
+    /// Enqueue one or more 60fps FFT slices computed from a decoded audio buffer
+    func enqueueFrames(_ frames: [[CGFloat]], realFFT: Bool) {
+        guard !frames.isEmpty else { return }
         self.isRealFFTActive = realFFT
         self.lastSignalTime = CFAbsoluteTimeGetCurrent()
-        let n = min(self.targetBars.count, newBars.count)
-        for i in 0..<n {
-            // Gentle pre-filter on target so single-frame FFT spikes never cause harsh jitter
-            let prev = self.targetBars[i]
-            let incoming = newBars[i]
-            let blend: CGFloat = incoming > prev ? 0.55 : 0.35
-            self.targetBars[i] = prev + (incoming - prev) * blend
+        frameQueue.append(contentsOf: frames)
+        // Keep queue bounded (~0.6s max latency) so visualizer stays tightly synced to audio
+        if frameQueue.count > 36 {
+            frameQueue.removeFirst(frameQueue.count - 36)
         }
-        ensureSmoothTimer()
+        ensureDisplayTimer()
     }
 
-    private func ensureSmoothTimer() {
-        guard smoothTimer == nil else { return }
-        smoothTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+    /// Single-frame convenience (used by HLS fallback animation)
+    func update(bars newBars: [CGFloat], realFFT: Bool) {
+        enqueueFrames([newBars], realFFT: realFFT)
+    }
+
+    private func ensureDisplayTimer() {
+        guard displayTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.stepSmoothFrame()
+                self?.tick60FPS()
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        displayTimer = timer
     }
 
-    private func stepSmoothFrame() {
+    private func tick60FPS() {
         let now = CFAbsoluteTimeGetCurrent()
-        let stale = (now - lastSignalTime) > 0.45
+        if !frameQueue.isEmpty {
+            // Pop next true 60fps FFT slice (drain slightly faster if burst queue built up)
+            if frameQueue.count > 24 {
+                frameQueue.removeFirst()
+            }
+            let nextSlice = frameQueue.removeFirst()
+            let n = min(currentTarget.count, nextSlice.count)
+            for i in 0..<n {
+                currentTarget[i] = nextSlice[i]
+            }
+        } else if (now - lastSignalTime) > 0.65 {
+            for i in 0..<currentTarget.count {
+                currentTarget[i] = 0.04
+            }
+        }
+
         var updated = bars
         var anyMoving = false
         for i in 0..<updated.count {
             let cur = updated[i]
-            let tgt: CGFloat = stale ? 0.04 : targetBars[i]
-            // Asymmetric fluid motion: responsive rise (0.28), velvety liquid fall (0.12)
-            let rate: CGFloat = tgt > cur ? 0.28 : 0.12
+            let tgt = currentTarget[i]
+            // Stabilized liquid physics: snappy rise (0.34), silky damped fall (0.14)
+            let rate: CGFloat = tgt > cur ? 0.34 : 0.14
             let next = cur + (tgt - cur) * rate
-            if abs(next - cur) > 0.0015 {
+            if abs(next - cur) > 0.0012 {
                 anyMoving = true
             }
             updated[i] = next
         }
         bars = updated
-        if stale && !anyMoving {
-            smoothTimer?.invalidate()
-            smoothTimer = nil
+
+        if frameQueue.isEmpty && (now - lastSignalTime) > 0.65 && !anyMoving {
+            displayTimer?.invalidate()
+            displayTimer = nil
         }
     }
 
     func reset() {
-        smoothTimer?.invalidate()
-        smoothTimer = nil
+        displayTimer?.invalidate()
+        displayTimer = nil
+        frameQueue.removeAll()
         isRealFFTActive = false
-        targetBars = Array(repeating: 0.04, count: 40)
+        currentTarget = Array(repeating: 0.04, count: 40)
         bars = Array(repeating: 0.04, count: 40)
     }
 }
 
-/// Studio-grade 2048-point vDSP FFT analyzer with high-contrast band separation:
+/// Studio-grade 2048-point vDSP FFT analyzer that slices ANY bursty audio buffer into
+/// exact 60fps (~16.6ms) hops so MTAudioProcessingTap & AVAudioEngine BOTH deliver true 60fps!
 /// Left = Sub-Bass & Bass (32–220 Hz), Center = Vocals & Mids (220 Hz–3.8 kHz), Right = Treble & Air (3.8–15.5 kHz)
 final class RealTimeFFTProcessor {
     private let fftSize = 2048
-    private let log2n: vDSP_Length = 11 // 2^11 = 2048 (21.5 Hz bin resolution for crisp bass separation)
+    private let log2n: vDSP_Length = 11 // 2^11 = 2048 (21.5 Hz bin resolution)
     private let bandCount = 40
     private var fftSetup: FFTSetup?
     private var window: [Float]
@@ -81,13 +107,13 @@ final class RealTimeFFTProcessor {
     private var imagIn: [Float]
     private var magnitudes: [Float]
     private var sampleRing: [Float]
-    private var ringCount: Int = 0
+    private var samplesSinceLastHop: Int = 0
+    private var ringFilled: Int = 0
     private var runningFloor: Float = -38.0
-    private var lastEmitTime: CFAbsoluteTime = 0
-    private let onSpectrum: ([CGFloat]) -> Void
+    private let onFrames: ([[CGFloat]]) -> Void
 
-    init(onSpectrum: @escaping ([CGFloat]) -> Void) {
-        self.onSpectrum = onSpectrum
+    init(onFrames: @escaping ([[CGFloat]]) -> Void) {
+        self.onFrames = onFrames
         self.fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))
         self.window = [Float](repeating: 0, count: fftSize)
         vDSP_hann_window(&self.window, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
@@ -105,29 +131,48 @@ final class RealTimeFFTProcessor {
 
     func processSamples(_ ptr: UnsafePointer<Float>, count: Int, sampleRate: Double) {
         guard count > 0, let setup = fftSetup else { return }
+        let sr = sampleRate > 8000 ? sampleRate : 44100.0
+        // Exact 60fps hop size (~735 samples at 44.1 kHz, ~800 samples at 48 kHz)
+        let hopSize = max(512, Int(sr / 60.0))
 
-        // Accumulate into 2048-sample sliding ring buffer so 1024-frame callbacks still yield full 2048-pt FFT
-        if count >= fftSize {
-            let start = count - fftSize
-            for i in 0..<fftSize { sampleRing[i] = ptr[start + i] }
-            ringCount = fftSize
-        } else {
-            let shift = min(count, fftSize)
-            if shift < fftSize {
+        var produced: [[CGFloat]] = []
+        var idx = 0
+
+        while idx < count {
+            let needed = hopSize - samplesSinceLastHop
+            let take = min(needed, count - idx)
+
+            // Shift sliding 2048-sample ring left by `take` and append new samples
+            if take >= fftSize {
+                let start = idx + (take - fftSize)
+                for i in 0..<fftSize { sampleRing[i] = ptr[start + i] }
+                ringFilled = fftSize
+            } else {
                 sampleRing.withUnsafeMutableBufferPointer { buf in
-                    memmove(buf.baseAddress!, buf.baseAddress!.advanced(by: shift), (fftSize - shift) * MemoryLayout<Float>.size)
+                    memmove(buf.baseAddress!, buf.baseAddress!.advanced(by: take), (fftSize - take) * MemoryLayout<Float>.size)
+                }
+                let offset = fftSize - take
+                for i in 0..<take { sampleRing[offset + i] = ptr[idx + i] }
+                ringFilled = min(fftSize, ringFilled + take)
+            }
+
+            idx += take
+            samplesSinceLastHop += take
+
+            if samplesSinceLastHop >= hopSize {
+                samplesSinceLastHop = 0
+                if ringFilled >= 1024 {
+                    produced.append(computeSingleFFTFrame(setup: setup, sr: sr))
                 }
             }
-            let offset = fftSize - shift
-            for i in 0..<shift { sampleRing[offset + i] = ptr[i] }
-            ringCount = min(fftSize, ringCount + shift)
         }
 
-        let now = CFAbsoluteTimeGetCurrent()
-        // Cap UI emission to ~30fps (33ms)
-        guard ringCount >= 1024, now - lastEmitTime >= 0.033 else { return }
-        lastEmitTime = now
+        if !produced.isEmpty {
+            onFrames(produced)
+        }
+    }
 
+    private func computeSingleFFTFrame(setup: FFTSetup, sr: Double) -> [CGFloat] {
         var windowed = [Float](repeating: 0, count: fftSize)
         vDSP_vmul(sampleRing, 1, window, 1, &windowed, 1, vDSP_Length(fftSize))
 
@@ -145,7 +190,6 @@ final class RealTimeFFTProcessor {
             }
         }
 
-        let sr = sampleRate > 8000 ? sampleRate : 44100.0
         let binHz = sr / Double(fftSize)
         let minFreq = 32.0
         let maxFreq = min(15500.0, sr * 0.46)
@@ -169,18 +213,16 @@ final class RealTimeFFTProcessor {
                 if m > peak { peak = m }
             }
             let avg = sum / Float(max(1, hiBin - loBin + 1))
-            // Peak-dominant energy so individual kicks, vocal formants, and hi-hats pop sharply
-            let energy = sqrt(peak * 0.78 + avg * 0.22) / Float(fftSize) * 18.0
+            let energy = sqrt(peak * 0.72 + avg * 0.28) / Float(fftSize) * 18.0
 
-            // Perceptual weighting: crisp sub-bass punch + balanced vocal presence + lively treble sparkle
             let pos = Double(b) / Double(bandCount - 1)
             let tiltBoost: Float
             if pos < 0.28 {
-                tiltBoost = 0.92 // Bass
+                tiltBoost = 0.92
             } else if pos < 0.68 {
-                tiltBoost = Float(1.10 + (pos - 0.28) * 1.4) // Vocals & Mids
+                tiltBoost = Float(1.10 + (pos - 0.28) * 1.4)
             } else {
-                tiltBoost = Float(1.66 + (pos - 0.68) * 2.6) // Treble & Hi-hats
+                tiltBoost = Float(1.66 + (pos - 0.68) * 2.6)
             }
 
             let db = 20.0 * log10f(max(1e-6, energy * tiltBoost))
@@ -188,34 +230,32 @@ final class RealTimeFFTProcessor {
             frameSumDB += db
         }
 
-        // Stabilized adaptive noise floor (0.94/0.06 damping eliminates sudden floor jumps)
+        // Stabilized adaptive floor
         let meanDB = frameSumDB / Float(bandCount)
         let targetFloor = max(-44.0, min(-22.0, meanDB - 8.5))
-        runningFloor = runningFloor * 0.94 + targetFloor * 0.06
+        runningFloor = runningFloor * 0.96 + targetFloor * 0.04
         let ceiling: Float = runningFloor + 29.0
 
         var rawNorm = [CGFloat](repeating: 0.04, count: bandCount)
         for b in 0..<bandCount {
             let linear = max(0.0, min(1.0, (rawDB[b] - runningFloor) / max(10.0, ceiling - runningFloor)))
-            // Balanced contrast curve (1.55) keeps Bass/Vocals/Treble clearly separated without jittery spikes
-            let expanded = pow(Double(linear), 1.55)
+            let expanded = pow(Double(linear), 1.50)
             rawNorm[b] = CGFloat(max(0.04, min(1.0, expanded)))
         }
 
-        // 3-tap spatial smoothing [0.20, 0.60, 0.20] creates fluid, organic wave motion across bars
+        // 3-tap spatial smoothing [0.22, 0.56, 0.22] for organic wave continuity
         var outBars = [CGFloat](repeating: 0.04, count: bandCount)
         for b in 0..<bandCount {
             let left = b > 0 ? rawNorm[b - 1] : rawNorm[b]
             let mid = rawNorm[b]
             let right = b < bandCount - 1 ? rawNorm[b + 1] : rawNorm[b]
-            outBars[b] = left * 0.20 + mid * 0.60 + right * 0.20
+            outBars[b] = left * 0.22 + mid * 0.56 + right * 0.22
         }
-
-        onSpectrum(outBars)
+        return outBars
     }
 }
 
-/// Attaches a real-time MTAudioProcessingTap to an AVPlayerItem's audio track (works on JioSaavn 320kbps M4A & direct YouTube M4A)
+/// Attaches a real-time 60fps MTAudioProcessingTap to an AVPlayerItem's audio track
 final class AVPlayerSpectrumTap {
     private final class TapContext {
         let processor: RealTimeFFTProcessor
@@ -225,13 +265,13 @@ final class AVPlayerSpectrumTap {
         }
     }
 
-    static func attach(to item: AVPlayerItem, onSpectrum: @escaping ([CGFloat]) -> Void) {
+    static func attach(to item: AVPlayerItem, onFrames: @escaping ([[CGFloat]]) -> Void) {
         Task {
             do {
                 let tracks = try await item.asset.loadTracks(withMediaType: .audio)
                 guard let audioTrack = tracks.first else { return }
 
-                let ctx = TapContext(processor: RealTimeFFTProcessor(onSpectrum: onSpectrum))
+                let ctx = TapContext(processor: RealTimeFFTProcessor(onFrames: onFrames))
                 let unmanagedCtx = Unmanaged.passRetained(ctx).toOpaque()
 
                 var callbacks = MTAudioProcessingTapCallbacks(
@@ -293,10 +333,10 @@ final class AVPlayerSpectrumTap {
 
                 await MainActor.run {
                     item.audioMix = mix
-                    AppLogger.shared.log(.stream, "Real-time 2048-pt vDSP FFT tap active (Bass->Vocals->Treble)")
+                    AppLogger.shared.log(.stream, "Real-time 60fps 2048-pt vDSP FFT tap active")
                 }
             } catch {
-                // HLS streams don't expose direct AVAssetTrack; graceful fallback handled by AudioPlayerManager
+                // HLS fallback handled by AudioPlayerManager
             }
         }
     }

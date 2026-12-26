@@ -107,11 +107,15 @@ final class AudioPlayerManager: ObservableObject {
         applyDSPSettings()
     }
 
-    private func configureAudioSession() {
+    private var audioSessionConfigured = false
+
+    private func configureAudioSession(force: Bool = false) {
+        guard force || !audioSessionConfigured else { return }
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
+            audioSessionConfigured = true
         } catch {
             AppLogger.shared.log(.warn, "AVAudioSession error: \(error.localizedDescription)")
         }
@@ -651,7 +655,7 @@ final class AudioPlayerManager: ObservableObject {
                 let localURL = lib.localAudioURL(for: track.id)
                 if FileManager.default.fileExists(atPath: localURL.path) {
                     guard !Task.isCancelled, self.playbackGeneration == gen else { return }
-                    let outgoing = shouldCrossfade ? self.detachActivePlayerForCrossfade() : nil
+                    let outgoing = shouldCrossfade ? await self.detachActivePlayerForCrossfade() : nil
                     if shouldCrossfade { self.commitTrackMetadata(track) }
                     self.qualityBadge = "Offline AAC"
                     AppLogger.shared.log(.stream, "Playing offline file for \(track.id)")
@@ -667,7 +671,7 @@ final class AudioPlayerManager: ObservableObject {
             // 2. Instant pre-cached temp M4A check (0.0s start!)
             if let cached = YouTubeMusicService.shared.cachedTempM4AIfExists(trackID: track.id) {
                 guard !Task.isCancelled, self.playbackGeneration == gen else { return }
-                let outgoing = shouldCrossfade ? self.detachActivePlayerForCrossfade() : nil
+                let outgoing = shouldCrossfade ? await self.detachActivePlayerForCrossfade() : nil
                 if shouldCrossfade { self.commitTrackMetadata(track) }
                 self.qualityBadge = (library?.preferMaxQuality ?? true) ? "AAC Cached HQ" : "AAC Cached"
                 AppLogger.shared.log(.stream, "Instant 0.0s playback from pre-cache for \(track.id)")
@@ -717,7 +721,7 @@ final class AudioPlayerManager: ObservableObject {
                             }
                             let rest = Array(candidates.dropFirst(idx + 1))
                             self.currentResolvedStream = cand
-                            let outgoing = self.detachActivePlayerForCrossfade()
+                            let outgoing = await self.detachActivePlayerForCrossfade()
                             self.commitTrackMetadata(track)
                             self.qualityBadge = cand.bitrateLabel
                             AppLogger.shared.log(.stream, "Crossfade handoff [\(cand.sourceName)] -> \(cand.bitrateLabel)")
@@ -749,7 +753,7 @@ final class AudioPlayerManager: ObservableObject {
                 if let localFile = await YouTubeMusicService.shared.downloadToTempM4A(stream: cand, trackID: track.id) {
                     guard !Task.isCancelled, self.playbackGeneration == gen else { return }
                     self.currentResolvedStream = cand
-                    let outgoing = shouldCrossfade ? self.detachActivePlayerForCrossfade() : nil
+                    let outgoing = shouldCrossfade ? await self.detachActivePlayerForCrossfade() : nil
                     if shouldCrossfade { self.commitTrackMetadata(track) }
                     self.qualityBadge = cand.bitrateLabel
                     self.beginLocalEnginePlayback(url: localFile, track: track, initialVolume: outgoing != nil ? 0.0 : 1.0)
@@ -772,7 +776,7 @@ final class AudioPlayerManager: ObservableObject {
                         }
                         let rest = Array(candidates.dropFirst(idx + 1))
                         self.currentResolvedStream = cand
-                        let outgoing = self.detachActivePlayerForCrossfade()
+                        let outgoing = await self.detachActivePlayerForCrossfade()
                         self.commitTrackMetadata(track)
                         self.qualityBadge = cand.bitrateLabel
                         self.attachPreparedAVPlayer(readyPlayer, item: readyItem, track: track, remainingCandidates: rest, initialVolume: outgoing != nil ? 0.0 : 1.0)
@@ -845,7 +849,7 @@ final class AudioPlayerManager: ObservableObject {
         return item.status == .failed ? nil : (player, item)
     }
 
-    private func detachActivePlayerForCrossfade() -> AVPlayer? {
+    private func detachActivePlayerForCrossfade() async -> AVPlayer? {
         // Cancel any previous overlapping fade-out cleanly
         crossfadeTask?.cancel()
         crossfadeTask = nil
@@ -875,15 +879,18 @@ final class AudioPlayerManager: ObservableObject {
         }
 
         if isUsingEngine, let oldURL = currentLocalAudioURL {
-            // Hand off current AVAudioEngine position to a lightweight AVPlayer for seamless fade-out!
-            let handoffTime = currentTime
+            // Glitch-free handoff: seek & pre-roll outPlayer BEFORE stopping playerNode (0ms gap/stutter!)
             let outPlayer = AVPlayer(url: oldURL)
-            outPlayer.volume = engine.mainMixerNode.outputVolume
-            if handoffTime > 0.05 {
-                let cm = CMTime(seconds: handoffTime, preferredTimescale: 600)
-                outPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
-            }
+            outPlayer.automaticallyWaitsToMinimizeStalling = false
+            outPlayer.volume = 0.0
+            let targetTime = currentTime + 0.06
+            let cm = CMTime(seconds: max(0, targetTime), preferredTimescale: 600)
+            await outPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+            let targetVol = engine.mainMixerNode.outputVolume
+            outPlayer.volume = targetVol
             outPlayer.play()
+            // Brief 25ms overlap so CoreAudio mixes seamlessly before releasing playerNode
+            try? await Task.sleep(nanoseconds: 25_000_000)
             playerNode.stop()
             isUsingEngine = false
             audioFile = nil
@@ -1018,10 +1025,10 @@ final class AudioPlayerManager: ObservableObject {
 
             let mixerFormat = engine.mainMixerNode.outputFormat(forBus: 0)
             if mixerFormat.sampleRate > 0 && mixerFormat.channelCount > 0 {
-                let fft = RealTimeFFTProcessor { [weak self] bars in
+                let fft = RealTimeFFTProcessor { [weak self] frames in
                     Task { @MainActor [weak self] in
                         guard let self, self.isPlaying else { return }
-                        self.visualizer.update(bars: bars, realFFT: true)
+                        self.visualizer.enqueueFrames(frames, realFFT: true)
                     }
                 }
                 self.engineFFT = fft
@@ -1175,10 +1182,10 @@ final class AudioPlayerManager: ObservableObject {
     ) {
         isUsingEngine = false
         avPlayer.volume = initialVolume
-        AVPlayerSpectrumTap.attach(to: item) { [weak self] bars in
+        AVPlayerSpectrumTap.attach(to: item) { [weak self] frames in
             Task { @MainActor [weak self] in
                 guard let self, self.isPlaying else { return }
-                self.visualizer.update(bars: bars, realFFT: true)
+                self.visualizer.enqueueFrames(frames, realFFT: true)
             }
         }
 

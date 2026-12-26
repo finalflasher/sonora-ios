@@ -22,6 +22,7 @@ struct NowPlayingView: View {
     @State private var showEQSheet: Bool = false
     @State private var showLyricShare: Bool = false
     @State private var showLogs: Bool = false
+    @State private var showMoreSheet: Bool = false
     @State private var showArtistSheet: Bool = false
     @State private var showAlbumSheet: Bool = false
     @State private var dismissDragY: CGFloat = 0
@@ -150,6 +151,48 @@ struct NowPlayingView: View {
         }
         .sheet(isPresented: $showLogs) {
             LogsView()
+        }
+        .sheet(isPresented: $showMoreSheet) {
+            if let track {
+                TrackActionsSheetView(
+                    track: track,
+                    accent: accent,
+                    isDownloaded: library.isDownloaded(track.id),
+                    fileSize: library.formattedFileSize(for: track.id),
+                    oledBlackMode: library.oledBlackMode,
+                    onArtist: {
+                        showMoreSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showArtistSheet = true }
+                    },
+                    onAlbum: {
+                        showMoreSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showAlbumSheet = true }
+                    },
+                    onEQ: {
+                        showMoreSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showEQSheet = true }
+                    },
+                    onPlaylist: {
+                        showMoreSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showPlaylistPicker = true }
+                    },
+                    onToggleDownload: {
+                        if library.isDownloaded(track.id) {
+                            library.removeDownload(track.id)
+                        } else {
+                            library.downloadTrack(track)
+                        }
+                        showMoreSheet = false
+                    },
+                    onLogs: {
+                        showMoreSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showLogs = true }
+                    }
+                )
+                .presentationDetents([.height(410)])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+            }
         }
     }
 
@@ -299,24 +342,17 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.plain)
 
-            NowPlayingMoreMenu(
-                trackID: track.id,
-                hasAlbum: !track.album.isEmpty || track.albumBrowseID != nil,
-                isDownloaded: library.isDownloaded(track.id),
-                onArtist: { showArtistSheet = true },
-                onAlbum: { showAlbumSheet = true },
-                onEQ: { showEQSheet = true },
-                onPlaylist: { showPlaylistPicker = true },
-                onToggleDownload: {
-                    if library.isDownloaded(track.id) {
-                        library.removeDownload(track.id)
-                    } else {
-                        library.downloadTrack(track)
-                    }
-                },
-                onLogs: { showLogs = true }
-            )
-            .equatable()
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                showMoreSheet = true
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 26)
 
@@ -1005,11 +1041,13 @@ private enum SystemVolumeBridge {
     }
 }
 
-/// Isolated Equatable Menu so 0.25s playback time updates NEVER re-render or flicker/dim open menu items!
-private struct NowPlayingMoreMenu: View, Equatable {
-    let trackID: String
-    let hasAlbum: Bool
+/// Rock-solid Apple Music–style bottom action sheet — ZERO Liquid Glass vibrancy strobing over the visualizer!
+private struct TrackActionsSheetView: View {
+    let track: Track
+    let accent: Color
     let isDownloaded: Bool
+    let fileSize: String?
+    let oledBlackMode: Bool
     let onArtist: () -> Void
     let onAlbum: () -> Void
     let onEQ: () -> Void
@@ -1017,56 +1055,84 @@ private struct NowPlayingMoreMenu: View, Equatable {
     let onToggleDownload: () -> Void
     let onLogs: () -> Void
 
-    static func == (lhs: NowPlayingMoreMenu, rhs: NowPlayingMoreMenu) -> Bool {
-        lhs.trackID == rhs.trackID &&
-        lhs.hasAlbum == rhs.hasAlbum &&
-        lhs.isDownloaded == rhs.isDownloaded
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                ArtworkImageView(url: track.highResArtworkURL, cornerRadius: 10)
+                    .frame(width: 48, height: 48)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(track.artist)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.65))
+                        .lineLimit(1)
+                }
+                Spacer()
+                if let fileSize {
+                    Text(fileSize)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(accent.opacity(0.16), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
+            .padding(.bottom, 14)
+
+            Divider().overlay(.white.opacity(0.10))
+
+            VStack(spacing: 2) {
+                actionRow("Go to Artist", icon: "music.mic", tint: .white, action: onArtist)
+                if !track.album.isEmpty || track.albumBrowseID != nil {
+                    actionRow("Go to Album", icon: "square.stack", tint: .white, action: onAlbum)
+                }
+                actionRow("Audio Engine, EQ & Sleep Timer", icon: "slider.vertical.3", tint: accent, action: onEQ)
+                actionRow("Add to Playlist", icon: "music.note.list", tint: .white, action: onPlaylist)
+                actionRow(
+                    isDownloaded ? "Remove Download" : "Download Offline (320 kbps)",
+                    icon: isDownloaded ? "trash" : "arrow.down.circle",
+                    tint: isDownloaded ? .red : .white,
+                    action: onToggleDownload
+                )
+                actionRow("View Live Logs", icon: "terminal", tint: .white.opacity(0.85), action: onLogs)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background((oledBlackMode ? Color.black : Color(red: 0.08, green: 0.08, blue: 0.10)).ignoresSafeArea())
+        .preferredColorScheme(.dark)
     }
 
-    var body: some View {
-        Menu {
-            Button(action: onArtist) {
-                Label("Go to Artist", systemImage: "music.mic")
-            }
-
-            if hasAlbum {
-                Button(action: onAlbum) {
-                    Label("Go to Album", systemImage: "square.stack")
-                }
-            }
-
-            Button(action: onEQ) {
-                Label("Audio Engine, EQ & Sleep Timer", systemImage: "slider.vertical.3")
-            }
-
-            Divider()
-
-            Button(action: onPlaylist) {
-                Label("Add to Playlist", systemImage: "music.note.list")
-            }
-
-            if isDownloaded {
-                Button(role: .destructive, action: onToggleDownload) {
-                    Label("Remove Download", systemImage: "trash")
-                }
-            } else {
-                Button(action: onToggleDownload) {
-                    Label("Download Offline", systemImage: "arrow.down.circle")
-                }
-            }
-
-            Divider()
-
-            Button(action: onLogs) {
-                Label("View Live Logs", systemImage: "terminal")
-            }
+    private func actionRow(_ title: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
-                .background(.ultraThinMaterial, in: Circle())
+            HStack(spacing: 14) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 24)
+                Text(title)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(tint == .red ? .red : .white)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.28))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
         }
-        .preferredColorScheme(.dark)
+        .buttonStyle(.plain)
     }
 }
