@@ -185,32 +185,36 @@ final class YouTubeMusicService {
         return aiSlopKeywords.contains { combined.contains($0) }
     }
 
-    func isPureAudioSong(_ track: Track) -> Bool {
+    func isPureAudioSong(_ track: Track, allowVideosAsAudio: Bool = false) -> Bool {
         let titleLower = track.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let artistLower = track.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let combined = "\(titleLower) \(artistLower)"
 
-        // Reject broken / deleted / grey placeholder artwork cards
+        // Always reject broken / deleted / grey placeholder artwork cards
         let art = track.artworkURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if art.isEmpty || art.contains("no_thumbnail") || art.contains("default_playlist") || art.contains("c0x00ffffff") {
             return false
         }
 
-        // Reject long mixes/jukeboxes (>10 min) and ultra-short teasers/shorts (<45s) when duration is known
-        if track.durationSeconds > 600 || (track.durationSeconds > 0 && track.durationSeconds < 45) {
+        // Reject ultra-long compilations/1-hour streams (>15 min) and ultra-short teasers (<40s)
+        if track.durationSeconds > 900 || (track.durationSeconds > 0 && track.durationSeconds < 40) {
             return false
         }
 
-        // Reject video songs, compilations, jukeboxes, playlists, podcasts
+        // When YouTube Videos as Audio is ON, allow regular music videos as audio (still block spam jukeboxes/playlists)
+        if allowVideosAsAudio {
+            let spamOnly = ["jukebox", "non stop", "non-stop", "nonstop", "party mix", "1 hour", "2 hour", "3 hour", "all trending", "playlist", "podcast", "full episode", "trailer", "teaser", "behind the scenes"]
+            return !spamOnly.contains(where: { combined.contains($0) })
+        }
+
+        // Strict audio-only mode: reject all video songs, compilations, jukeboxes, playlists
+        if track.durationSeconds > 600 { return false }
         if nonAudioSongKeywords.contains(where: { combined.contains($0) }) {
             return false
         }
-
-        // Reject ALL-CAPS generic compilation titles like "ALL TRENDING HINDI SONGS"
         if titleLower.contains("trending") && (titleLower.contains("songs") || titleLower.contains("hits")) {
             return false
         }
-
         return true
     }
 
@@ -320,7 +324,7 @@ final class YouTubeMusicService {
     }
 
     // MARK: - Search (YouTube Music WEB_REMIX InnerTube)
-    func search(query: String, filter: SearchFilter = .songs, filterAI: Bool = true) async -> [Track] {
+    func search(query: String, filter: SearchFilter = .songs, filterAI: Bool = true, allowVideosAsAudio: Bool = true) async -> [Track] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
@@ -346,13 +350,14 @@ final class YouTubeMusicService {
             let req = try webRemixRequest(endpoint: "search", body: body)
             let (data, _) = try await session.data(for: req)
             let json = try JSONSerialization.jsonObject(with: data)
-            var tracks = parseTracksRecursively(from: json, songsOnly: true)
+            let strictSongsOnly = !allowVideosAsAudio && filter == .songs
+            var tracks = parseTracksRecursively(from: json, songsOnly: strictSongsOnly)
 
             var seen = Set<String>()
             tracks = tracks.filter { t in
                 guard !seen.contains(t.id) else { return false }
                 seen.insert(t.id)
-                guard isPureAudioSong(t) else { return false }
+                guard isPureAudioSong(t, allowVideosAsAudio: allowVideosAsAudio) else { return false }
                 return !filterAI || !isLikelyAICover(t)
             }
             AppLogger.record(.net, "Search '\(trimmed)' -> \(tracks.count) tracks")
@@ -458,7 +463,7 @@ final class YouTubeMusicService {
         }
     }
 
-    func fetchPersonalizedHome(filterAI: Bool = true) async -> [HomeSection] {
+    func fetchPersonalizedHome(filterAI: Bool = true, allowVideosAsAudio: Bool = true) async -> [HomeSection] {
         var sections: [HomeSection] = []
         if YouTubeAuthManager.shared.cookieHeader != nil {
             let body: [String: Any] = [
@@ -477,7 +482,7 @@ final class YouTubeMusicService {
         }
 
         if sections.count < 3 {
-            let curated = await fetchHomeSections(filterAI: filterAI)
+            let curated = await fetchHomeSections(filterAI: filterAI, allowVideosAsAudio: allowVideosAsAudio)
             let existingTitles = Set(sections.map { $0.title.lowercased() })
             for sec in curated where !existingTitles.contains(sec.title.lowercased()) {
                 sections.append(sec)
@@ -559,7 +564,7 @@ final class YouTubeMusicService {
     }
 
     // MARK: - Curated Home Discovery Sections
-    func fetchHomeSections(filterAI: Bool = true) async -> [HomeSection] {
+    func fetchHomeSections(filterAI: Bool = true, allowVideosAsAudio: Bool = true) async -> [HomeSection] {
         let queries: [(title: String, subtitle: String, query: String)] = [
             ("Top Picks for You", "Trending Audio", "Arijit Singh Pritam Shashwat Sachdev Bollywood songs"),
             ("Punjabi Essentials", "Fresh Beats", "Karan Aujla Diljit Dosanjh AP Dhillon Shubh songs"),
@@ -570,7 +575,7 @@ final class YouTubeMusicService {
         return await withTaskGroup(of: (Int, HomeSection?).self) { group in
             for (idx, q) in queries.enumerated() {
                 group.addTask {
-                    let results = await self.search(query: q.query, filter: .songs, filterAI: filterAI)
+                    let results = await self.search(query: q.query, filter: .songs, filterAI: filterAI, allowVideosAsAudio: allowVideosAsAudio)
                     guard !results.isEmpty else { return (idx, nil) }
                     return (idx, HomeSection(title: q.title, subtitle: q.subtitle, tracks: Array(results.prefix(12))))
                 }
@@ -585,7 +590,7 @@ final class YouTubeMusicService {
     }
 
     // MARK: - Autoplay Queue (RDAMVM<videoId>)
-    func fetchRadioQueue(seedVideoID: String, filterAI: Bool = true) async -> [Track] {
+    func fetchRadioQueue(seedVideoID: String, filterAI: Bool = true, allowVideosAsAudio: Bool = true) async -> [Track] {
         let body: [String: Any] = [
             "context": webRemixContext,
             "videoId": seedVideoID,
@@ -601,7 +606,7 @@ final class YouTubeMusicService {
             tracks = tracks.filter { t in
                 guard !seen.contains(t.id) else { return false }
                 seen.insert(t.id)
-                guard isPureAudioSong(t) else { return false }
+                guard isPureAudioSong(t, allowVideosAsAudio: allowVideosAsAudio) else { return false }
                 return !filterAI || !isLikelyAICover(t)
             }
             AppLogger.record(.net, "Autoplay queue for \(seedVideoID) -> \(tracks.count) tracks")

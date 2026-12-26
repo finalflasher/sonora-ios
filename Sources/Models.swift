@@ -142,9 +142,12 @@ enum SearchFilter: String, CaseIterable, Identifiable {
 
 enum EQPreset: String, Codable, CaseIterable, Identifiable {
     case flat = "Flat"
-    case bassBoost = "Bass Boost"
-    case car = "Car Audio"
+    case dolbyDynamic = "Dolby Dynamic"
+    case dolbyCinema = "Dolby Cinema"
+    case bassBoost = "Deep Bass"
     case vocal = "Vocal Clarity"
+    case studioRef = "Studio Ref"
+    case car = "Car Audio"
     case lateNight = "Late Night"
     case custom = "Custom"
 
@@ -153,12 +156,15 @@ enum EQPreset: String, Codable, CaseIterable, Identifiable {
     // 10 bands: 32, 64, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz (in dB, range -12...12)
     var gains: [Float] {
         switch self {
-        case .flat:      return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        case .bassBoost: return [6.5, 5.5, 4.0, 2.0, 0.5, 0, 0.5, 1.0, 1.5, 2.0]
-        case .car:       return [5.0, 4.0, 2.0, -1.0, -0.5, 1.0, 2.5, 3.5, 3.0, 2.0]
-        case .vocal:     return [-2.0, -1.5, 0, 2.0, 4.0, 4.5, 3.5, 2.0, 0.5, -0.5]
-        case .lateNight: return [3.0, 2.5, 1.0, 0, -1.0, -1.0, 0, 1.0, 1.5, 1.0]
-        case .custom:    return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        case .flat:         return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        case .dolbyDynamic: return [4.5, 3.8, 2.2, 0.5, -0.5, 0.8, 2.4, 3.4, 3.8, 3.0]
+        case .dolbyCinema:  return [5.5, 4.5, 2.5, 0.0, -1.0, 1.2, 2.8, 3.0, 2.5, 2.0]
+        case .bassBoost:    return [6.5, 5.5, 4.0, 1.8, 0.0, 0.0, 0.8, 1.5, 2.0, 2.0]
+        case .vocal:        return [-1.5, -1.0, 0.0, 1.5, 3.5, 4.5, 3.5, 2.0, 1.0, 0.0]
+        case .studioRef:    return [1.5, 1.0, 0.5, 0.0, 0.0, 0.5, 1.0, 1.5, 1.5, 1.0]
+        case .car:          return [5.0, 4.0, 2.0, -1.0, -0.5, 1.0, 2.5, 3.5, 3.0, 2.0]
+        case .lateNight:    return [3.0, 2.5, 1.0, 0.0, -0.5, -0.5, 0.5, 1.0, 1.5, 1.0]
+        case .custom:       return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         }
     }
 }

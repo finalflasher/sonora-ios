@@ -389,6 +389,7 @@ struct SettingsSheetView: View {
                     Toggle("Max Quality (320 kbps JioSaavn + YT)", isOn: $library.preferMaxQuality)
                     Toggle("SponsorBlock Auto-Skip", isOn: $library.sponsorBlockEnabled)
                     Toggle("Autoplay Queue", isOn: $library.autoplayEnabled)
+                    Toggle("Play YouTube Videos as Audio", isOn: $library.allowYouTubeVideosAsAudio)
                     Toggle("Filter AI Covers & Voice Clones", isOn: $library.filterAICovers)
 
                     Button {

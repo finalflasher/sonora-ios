@@ -270,7 +270,8 @@ struct SearchView: View {
             let found = await YouTubeMusicService.shared.search(
                 query: trimmed,
                 filter: filter,
-                filterAI: library.filterAICovers
+                filterAI: library.filterAICovers,
+                allowVideosAsAudio: library.allowYouTubeVideosAsAudio
             )
             results = found
             isSearching = false

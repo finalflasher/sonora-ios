@@ -11,10 +11,38 @@ struct EqualizerSheetView: View {
     var body: some View {
         NavigationStack {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 22) {
-                    // Presets
+                VStack(alignment: .leading, spacing: 20) {
+                    // Dolby / JamesDSP Smart Engine Header Card
+                    VStack(spacing: 12) {
+                        Toggle(isOn: $library.dolbyLimiterEnabled) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "waveform.badge.magnifyingglass")
+                                        .foregroundStyle(accent)
+                                    Text("Dolby Smart Limiter & Auto-Preamp")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                }
+                                Text("Dynamic headroom & soft-knee peak limiting — zero speaker clipping at high EQ")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(accent)
+                        .onChange(of: library.dolbyLimiterEnabled) { _, _ in
+                            player.applyDSPSettings()
+                        }
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(library.dolbyLimiterEnabled ? accent.opacity(0.35) : .white.opacity(0.08), lineWidth: 0.8)
+                    )
+
+                    // Smart EQ Presets
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("EQ Presets")
+                        Text("Smart EQ Presets")
                             .font(.headline)
                             .foregroundStyle(.white)
 
@@ -35,7 +63,7 @@ struct EqualizerSheetView: View {
                                             .foregroundStyle(active ? .black : .white)
                                             .padding(.horizontal, 14)
                                             .padding(.vertical, 8)
-                                            .background(active ? Color.white : Color.white.opacity(0.12), in: Capsule())
+                                            .background(active ? accent : Color.white.opacity(0.12), in: Capsule())
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -43,7 +71,7 @@ struct EqualizerSheetView: View {
                         }
                     }
 
-                    // 10-Band EQ Graphic Sliders
+                    // 10-Band Graphic Equalizer
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Text("10-Band Equalizer")
@@ -54,6 +82,8 @@ struct EqualizerSheetView: View {
                                 library.eqPreset = .flat
                                 library.eqBandGains = EQPreset.flat.gains
                                 library.bassBoostAmount = 0
+                                library.slowedEnabled = false
+                                library.reverbEnabled = false
                                 player.applyDSPSettings()
                             }
                             .font(.caption.weight(.semibold))
@@ -93,8 +123,9 @@ struct EqualizerSheetView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     }
 
-                    // Bass Boost & Slowed + Reverb
+                    // Bass Boost + Separate Slowed + Separate Reverb + Crossfade
                     VStack(spacing: 14) {
+                        // Bass Boost
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Label("Bass Boost", systemImage: "speaker.wave.3.fill")
@@ -113,22 +144,83 @@ struct EqualizerSheetView: View {
 
                         Divider().overlay(.white.opacity(0.1))
 
-                        Toggle(isOn: $library.slowedReverbEnabled) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Label("Slowed + Reverb", systemImage: "sparkles")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("0.85x dreamy pitch & concert hall reverb")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                        // Separate Slowed (Speed / Pitch) Toggle + Slider
+                        VStack(alignment: .leading, spacing: 8) {
+                            Toggle(isOn: $library.slowedEnabled) {
+                                HStack {
+                                    Label("Slowed / Speed", systemImage: "tortoise.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    if library.slowedEnabled {
+                                        Text(String(format: "%.2fx", library.playbackSpeed))
+                                            .font(.caption.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(accent)
+                                    }
+                                }
                             }
-                        }
-                        .tint(accent)
-                        .onChange(of: library.slowedReverbEnabled) { _, _ in
-                            player.applyDSPSettings()
+                            .tint(accent)
+                            .onChange(of: library.slowedEnabled) { _, _ in
+                                player.applyDSPSettings()
+                            }
+
+                            if library.slowedEnabled {
+                                HStack(spacing: 10) {
+                                    Text("0.65x")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                    Slider(value: $library.playbackSpeed, in: 0.65...1.25, step: 0.01)
+                                        .tint(accent)
+                                        .onChange(of: library.playbackSpeed) { _, _ in
+                                            player.applyDSPSettings()
+                                        }
+                                    Text("1.25x")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         }
 
                         Divider().overlay(.white.opacity(0.1))
 
+                        // Separate Reverb Toggle + Slider
+                        VStack(alignment: .leading, spacing: 8) {
+                            Toggle(isOn: $library.reverbEnabled) {
+                                HStack {
+                                    Label("Hall Reverb", systemImage: "sparkles")
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    if library.reverbEnabled {
+                                        Text("\(Int(library.reverbAmount))%")
+                                            .font(.caption.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(accent)
+                                    }
+                                }
+                            }
+                            .tint(accent)
+                            .onChange(of: library.reverbEnabled) { _, _ in
+                                player.applyDSPSettings()
+                            }
+
+                            if library.reverbEnabled {
+                                HStack(spacing: 10) {
+                                    Text("0%")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                    Slider(value: $library.reverbAmount, in: 0...80, step: 1)
+                                        .tint(accent)
+                                        .onChange(of: library.reverbAmount) { _, _ in
+                                            player.applyDSPSettings()
+                                        }
+                                    Text("80%")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+
+                        Divider().overlay(.white.opacity(0.1))
+
+                        // Crossfade
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Label("Crossfade", systemImage: "waveform.path.ecg")
@@ -140,6 +232,9 @@ struct EqualizerSheetView: View {
                             }
                             Slider(value: $library.crossfadeSeconds, in: 0...10, step: 1)
                                 .tint(accent)
+                            Text("Current track keeps playing uninterrupted until next track is ready, then overlaps smoothly.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .padding(16)
@@ -169,7 +264,7 @@ struct EqualizerSheetView: View {
                                         .font(.caption.weight(.semibold))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 10)
-                                        .background(active ? Color.white : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .background(active ? accent : Color.white.opacity(0.10), in: Capsule())
                                         .foregroundStyle(active ? .black : .white)
                                 }
                                 .buttonStyle(.plain)
@@ -181,7 +276,7 @@ struct EqualizerSheetView: View {
                 }
                 .padding(18)
             }
-            .background(library.oledBlackMode ? Color.black : Color(red: 0.06, green: 0.06, blue: 0.09))
+            .background(library.oledBlackMode ? Color.black : Color(red: 0.05, green: 0.05, blue: 0.07))
             .navigationTitle("Audio Engine & EQ")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

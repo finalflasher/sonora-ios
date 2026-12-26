@@ -54,7 +54,7 @@ struct NowPlayingView: View {
                 // 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock
                 SwipeableNowPlayingDock(
                     mode: $mode,
-                    eqActive: library.eqPreset != .flat || library.slowedReverbEnabled || library.bassBoostAmount > 0,
+                    eqActive: library.eqPreset != .flat || library.slowedEnabled || library.reverbEnabled || library.bassBoostAmount > 0,
                     accent: accent,
                     onOpenEQ: { showEQSheet = true }
                 )
@@ -196,19 +196,28 @@ struct NowPlayingView: View {
             accentColor: player.dominantColors.first ?? accent,
             secondaryColor: player.dominantColors.count > 1 ? player.dominantColors[1] : .purple
         )
+        .overlay(alignment: .bottom) {
+            if library.showAudioVisualizer {
+                GeometryReader { geo in
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        AudioSpectrumVisualizerView(
+                            visualizer: player.visualizer,
+                            isPlaying: player.isPlaying,
+                            accent: accent
+                        )
+                        .frame(height: geo.size.height * 0.48)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .scaleEffect(player.isPlaying ? 1.0 : 0.87)
+                .animation(.spring(response: 0.42, dampingFraction: 0.80), value: player.isPlaying)
+                .allowsHitTesting(false)
+            }
+        }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 22)
         .padding(.top, 4)
-
-        if library.showAudioVisualizer {
-            AudioSpectrumVisualizerView(
-                visualizer: player.visualizer,
-                isPlaying: player.isPlaying,
-                accent: accent
-            )
-            .padding(.horizontal, 24)
-            .padding(.top, 14)
-        }
 
         Spacer(minLength: 8)
 

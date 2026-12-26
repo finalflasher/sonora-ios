@@ -24,11 +24,16 @@ final class LibraryStore: ObservableObject {
     @Published var scrubHapticsEnabled: Bool = true { didSet { saveState() } }
     @Published var sponsorBlockEnabled: Bool = true { didSet { saveState() } }
     @Published var preferMaxQuality: Bool = true { didSet { saveState() } }
-    @Published var crossfadeSeconds: Double = 0.0 { didSet { saveState() } }
+    @Published var crossfadeSeconds: Double = 3.0 { didSet { saveState() } }
     @Published var eqPreset: EQPreset = .flat { didSet { saveState() } }
     @Published var eqBandGains: [Float] = EQPreset.flat.gains { didSet { saveState() } }
     @Published var bassBoostAmount: Double = 0.0 { didSet { saveState() } }
-    @Published var slowedReverbEnabled: Bool = false { didSet { saveState() } }
+    @Published var dolbyLimiterEnabled: Bool = true { didSet { saveState() } }
+    @Published var slowedEnabled: Bool = false { didSet { saveState() } }
+    @Published var playbackSpeed: Double = 0.85 { didSet { saveState() } }
+    @Published var reverbEnabled: Bool = false { didSet { saveState() } }
+    @Published var reverbAmount: Double = 32.0 { didSet { saveState() } }
+    @Published var allowYouTubeVideosAsAudio: Bool = true { didSet { saveState() } }
 
     private struct PersistedState: Codable {
         var savedTracks: [Track]
@@ -49,6 +54,12 @@ final class LibraryStore: ObservableObject {
         var eqBandGains: [Float]?
         var bassBoostAmount: Double?
         var slowedReverbEnabled: Bool?
+        var dolbyLimiterEnabled: Bool?
+        var slowedEnabled: Bool?
+        var playbackSpeed: Double?
+        var reverbEnabled: Bool?
+        var reverbAmount: Double?
+        var allowYouTubeVideosAsAudio: Bool?
     }
 
     private var stateURL: URL {
@@ -293,7 +304,13 @@ final class LibraryStore: ObservableObject {
             eqPreset: eqPreset,
             eqBandGains: eqBandGains,
             bassBoostAmount: bassBoostAmount,
-            slowedReverbEnabled: slowedReverbEnabled
+            slowedReverbEnabled: slowedEnabled || reverbEnabled,
+            dolbyLimiterEnabled: dolbyLimiterEnabled,
+            slowedEnabled: slowedEnabled,
+            playbackSpeed: playbackSpeed,
+            reverbEnabled: reverbEnabled,
+            reverbAmount: reverbAmount,
+            allowYouTubeVideosAsAudio: allowYouTubeVideosAsAudio
         )
         if let data = try? JSONEncoder().encode(state) {
             try? data.write(to: stateURL, options: .atomic)
@@ -318,12 +335,17 @@ final class LibraryStore: ObservableObject {
         scrubHapticsEnabled = state.scrubHapticsEnabled ?? true
         sponsorBlockEnabled = state.sponsorBlockEnabled ?? true
         preferMaxQuality = state.preferMaxQuality ?? true
-        crossfadeSeconds = state.crossfadeSeconds ?? 0.0
+        crossfadeSeconds = state.crossfadeSeconds ?? 3.0
         eqPreset = state.eqPreset ?? .flat
         if let gains = state.eqBandGains, gains.count == 10 {
             eqBandGains = gains
         }
         bassBoostAmount = state.bassBoostAmount ?? 0.0
-        slowedReverbEnabled = state.slowedReverbEnabled ?? false
+        dolbyLimiterEnabled = state.dolbyLimiterEnabled ?? true
+        slowedEnabled = state.slowedEnabled ?? (state.slowedReverbEnabled ?? false)
+        playbackSpeed = state.playbackSpeed ?? 0.85
+        reverbEnabled = state.reverbEnabled ?? (state.slowedReverbEnabled ?? false)
+        reverbAmount = state.reverbAmount ?? 32.0
+        allowYouTubeVideosAsAudio = state.allowYouTubeVideosAsAudio ?? true
     }
 }
