@@ -58,6 +58,7 @@ final class AudioPlayerManager: ObservableObject {
     private var seekFrameOffset: AVAudioFramePosition = 0
     private var scheduleToken: Int = 0
     private var isUsingEngine: Bool = false
+    private var isUsingWebKit: Bool = false
     private var crossfadeTriggeredForToken: Int = -1
 
     // Fallback / Video AVPlayer
@@ -268,6 +269,8 @@ final class AudioPlayerManager: ObservableObject {
     func pause() {
         if isVideoMode {
             videoPlayer?.pause()
+        } else if isUsingWebKit {
+            WebKitAudioEngine.shared.pause()
         } else if isUsingEngine {
             playerNode.pause()
         } else {
@@ -283,6 +286,8 @@ final class AudioPlayerManager: ObservableObject {
         configureAudioSession()
         if isVideoMode {
             videoPlayer?.play()
+        } else if isUsingWebKit {
+            WebKitAudioEngine.shared.play()
         } else if isUsingEngine {
             if !engine.isRunning {
                 try? engine.start()
@@ -301,6 +306,8 @@ final class AudioPlayerManager: ObservableObject {
         if isVideoMode, let vp = videoPlayer {
             let cm = CMTime(seconds: clamped, preferredTimescale: 600)
             vp.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+        } else if isUsingWebKit {
+            WebKitAudioEngine.shared.seek(to: clamped)
         } else if isUsingEngine, let file = audioFile {
             let sampleRate = file.processingFormat.sampleRate
             let targetFrame = AVAudioFramePosition(clamped * sampleRate)
@@ -532,9 +539,8 @@ final class AudioPlayerManager: ObservableObject {
             let candidates = await YouTubeMusicService.shared.resolveAudioStreams(videoID: track.id, preferMaxQuality: maxQ)
             guard !candidates.isEmpty else {
                 if !Task.isCancelled {
-                    self.isLoadingStream = false
-                    self.isPlaying = false
-                    self.errorMessage = "Could not load stream. Tap to retry."
+                    self.beginWebKitPlayback(track: track)
+                    self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
                 }
                 return
             }
@@ -583,9 +589,8 @@ final class AudioPlayerManager: ObservableObject {
             }
 
             if !Task.isCancelled {
-                self.isLoadingStream = false
-                self.isPlaying = false
-                self.errorMessage = "Stream unavailable. Tap to retry."
+                self.beginWebKitPlayback(track: track)
+                self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
             }
         }
     }
@@ -881,10 +886,9 @@ final class AudioPlayerManager: ObservableObject {
                                 }
                             }
                         }
-                    } else {
-                        self.errorMessage = "Playback failed. Tap to retry."
-                        self.isPlaying = false
-                        self.isLoadingStream = false
+                    } else if self.currentTrack?.id == track.id {
+                        AppLogger.shared.log(.stream, "AVPlayer failed -> switching to WebKit Audio Engine")
+                        self.beginWebKitPlayback(track: track)
                     }
                 default:
                     break
@@ -951,12 +955,56 @@ final class AudioPlayerManager: ObservableObject {
         )
     }
 
+    // MARK: - Unbreakable WebKit Audio Engine (Zero-403 Safari/BotGuard Fallback)
+    private func beginWebKitPlayback(track: Track) {
+        cleanupAllPlayers()
+        configureAudioSession()
+        isUsingWebKit = true
+        isLoadingStream = true
+        isPlaying = true
+        errorMessage = nil
+        qualityBadge = "WebKit HQ"
+
+        let wk = WebKitAudioEngine.shared
+        wk.onReady = { [weak self] in
+            guard let self, self.currentTrack?.id == track.id else { return }
+            self.isLoadingStream = false
+            self.isPlaying = true
+            self.updateNowPlayingInfo()
+        }
+        wk.onTimeUpdate = { [weak self] ct, dur, playing in
+            guard let self, self.currentTrack?.id == track.id, self.isUsingWebKit else { return }
+            if ct.isFinite && ct >= 0 { self.currentTime = ct }
+            if dur.isFinite && dur > 0 { self.duration = dur }
+            if playing {
+                self.isLoadingStream = false
+                let phase = sin(ct * 6.0) * 0.22 + 0.32
+                self.bassLevel = CGFloat(phase)
+                self.audioLevel = CGFloat(phase)
+            }
+            self.updateNowPlayingElapsedOnly()
+            self.syncLiveActivity(force: false)
+        }
+        wk.onEnded = { [weak self] in
+            guard let self, self.currentTrack?.id == track.id, self.isUsingWebKit else { return }
+            self.handleTrackEnded()
+        }
+        wk.onCapturedAudioURL = { url in
+            YouTubeMusicService.shared.registerCapturedAudioURL(url, for: track.id)
+        }
+        wk.load(videoID: track.id)
+    }
+
     private func cleanupAllPlayers() {
         scheduleToken += 1
         engineTimer?.invalidate()
         engineTimer = nil
         playerNode.stop()
         isUsingEngine = false
+        if isUsingWebKit {
+            WebKitAudioEngine.shared.stop()
+            isUsingWebKit = false
+        }
         audioFile = nil
         videoPlayer?.pause()
         videoPlayer = nil

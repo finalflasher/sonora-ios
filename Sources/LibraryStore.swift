@@ -19,6 +19,7 @@ final class LibraryStore: ObservableObject {
     @Published var filterAICovers: Bool = true { didSet { saveState() } }
     @Published var autoplayEnabled: Bool = true { didSet { saveState() } }
     @Published var oledBlackMode: Bool = false { didSet { saveState() } }
+    @Published var scrubHapticsEnabled: Bool = true { didSet { saveState() } }
     @Published var sponsorBlockEnabled: Bool = true { didSet { saveState() } }
     @Published var preferMaxQuality: Bool = true { didSet { saveState() } }
     @Published var crossfadeSeconds: Double = 0.0 { didSet { saveState() } }
@@ -36,6 +37,7 @@ final class LibraryStore: ObservableObject {
         var filterAICovers: Bool
         var autoplayEnabled: Bool
         var oledBlackMode: Bool?
+        var scrubHapticsEnabled: Bool?
         var sponsorBlockEnabled: Bool?
         var preferMaxQuality: Bool?
         var crossfadeSeconds: Double?
@@ -278,6 +280,7 @@ final class LibraryStore: ObservableObject {
             filterAICovers: filterAICovers,
             autoplayEnabled: autoplayEnabled,
             oledBlackMode: oledBlackMode,
+            scrubHapticsEnabled: scrubHapticsEnabled,
             sponsorBlockEnabled: sponsorBlockEnabled,
             preferMaxQuality: preferMaxQuality,
             crossfadeSeconds: crossfadeSeconds,
@@ -304,6 +307,7 @@ final class LibraryStore: ObservableObject {
         filterAICovers = state.filterAICovers
         autoplayEnabled = state.autoplayEnabled
         oledBlackMode = state.oledBlackMode ?? false
+        scrubHapticsEnabled = state.scrubHapticsEnabled ?? true
         sponsorBlockEnabled = state.sponsorBlockEnabled ?? true
         preferMaxQuality = state.preferMaxQuality ?? true
         crossfadeSeconds = state.crossfadeSeconds ?? 0.0

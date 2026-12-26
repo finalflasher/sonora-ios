@@ -42,11 +42,10 @@ struct ContentView: View {
             }
             .padding(.bottom, 6)
         }
-        .sheet(isPresented: $showNowPlaying) {
+        .fullScreenCover(isPresented: $showNowPlaying) {
             NowPlayingView()
                 .environmentObject(player)
                 .environmentObject(library)
-                .presentationDragIndicator(.hidden)
         }
     }
 }

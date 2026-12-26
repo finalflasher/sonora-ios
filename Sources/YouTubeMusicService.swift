@@ -12,6 +12,11 @@ final class YouTubeMusicService {
     }()
 
     private var cachedVisitorData: String?
+    private var capturedWebKitAudioURLs: [String: URL] = [:]
+
+    func registerCapturedAudioURL(_ url: URL, for videoID: String) {
+        capturedWebKitAudioURLs[videoID] = url
+    }
 
     private var tempCacheDir: URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sonora_stream_cache", isDirectory: true)
@@ -579,7 +584,7 @@ final class YouTubeMusicService {
         req.httpMethod = "GET"
         req.timeoutInterval = 7
         if !isHLS {
-            req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+            req.setValue("bytes=65536-131071", forHTTPHeaderField: "Range")
         }
         for (k, v) in headers {
             req.setValue(v, forHTTPHeaderField: k)
@@ -662,8 +667,26 @@ final class YouTubeMusicService {
             ))
         }
 
-        // 2. IOS with HLS priority (instant <0.4s start, zero PoToken 403, native AVPlayer adaptive AAC)
+        // 2. Check if WebKit already captured a verified direct audio URL for this track
+        if let capURL = capturedWebKitAudioURLs[videoID] {
+            let capHeaders = ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"]
+            if await probeStreamURL(capURL, headers: capHeaders, isHLS: false) {
+                return [ResolvedStream(url: capURL, bitrateLabel: "AAC HQ", isHLS: false, headers: capHeaders, sourceName: "WebKit-M4A")]
+            }
+        }
+
+        // 3. WEB_SAFARI (returns HLS with zero PoToken) + IOS HLS + ANDROID_VR + fallbacks
         clients.append(contentsOf: [
+            ClientSpec(
+                name: "WEB",
+                headerID: "1",
+                version: "2.20250312.04.00",
+                host: "https://www.youtube.com",
+                ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15",
+                useAuth: hasAuth,
+                preferHLS: true,
+                extra: [:]
+            ),
             ClientSpec(
                 name: "IOS",
                 headerID: "5",
@@ -746,6 +769,9 @@ final class YouTubeMusicService {
 
         if verified.isEmpty, let piped = await resolveViaPipedFallback(videoID: videoID) {
             verified.append(piped)
+        }
+        if verified.isEmpty, let inv = await resolveViaInvidiousFallback(videoID: videoID) {
+            verified.append(inv)
         }
 
         if verified.isEmpty {
@@ -961,6 +987,41 @@ final class YouTubeMusicService {
                 }
                 if let hlsStr = root["hls"] as? String, let hlsURL = URL(string: hlsStr) {
                     return ResolvedStream(url: hlsURL, bitrateLabel: "HLS Adaptive", isHLS: true, headers: [:], sourceName: "Piped-HLS")
+                }
+            } catch {}
+        }
+        return nil
+    }
+
+
+    private func resolveViaInvidiousFallback(videoID: String) async -> ResolvedStream? {
+        let instances = [
+            "https://inv.nadeko.net",
+            "https://invidious.nerdvpn.de",
+            "https://yewtu.be"
+        ]
+        for host in instances {
+            guard let url = URL(string: "\(host)/api/v1/videos/\(videoID)?fields=adaptiveFormats") else { continue }
+            do {
+                var req = URLRequest(url: url)
+                req.timeoutInterval = 7
+                let (data, resp) = try await session.data(for: req)
+                guard (resp as? HTTPURLResponse)?.statusCode == 200,
+                      let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let formats = root["adaptiveFormats"] as? [[String: Any]] else { continue }
+                let m4a = formats.compactMap { f -> (URL, Int)? in
+                    guard let type = f["type"] as? String, type.contains("audio/mp4"),
+                          let uStr = f["url"] as? String, let u = URL(string: uStr) else { return nil }
+                    let br = Int((f["bitrate"] as? String) ?? "128000") ?? 128000
+                    return (u, br)
+                }.sorted { $0.1 > $1.1 }
+                if let best = m4a.first {
+                    let ok = await probeStreamURL(best.0, headers: [:], isHLS: false)
+                    if ok {
+                        let kbps = max(64, best.1 / 1000)
+                        AppLogger.record(.stream, "VERIFIED [Invidious] -> AAC \(kbps) kbps")
+                        return ResolvedStream(url: best.0, bitrateLabel: "AAC \(kbps) kbps", isHLS: false, headers: [:], sourceName: "Invidious-M4A")
+                    }
                 }
             } catch {}
         }

@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import AVKit
+import AVFoundation
 import MediaPlayer
 
 struct NowPlayingView: View {
@@ -23,6 +24,7 @@ struct NowPlayingView: View {
     @State private var showLogs: Bool = false
     @State private var showArtistSheet: Bool = false
     @State private var showAlbumSheet: Bool = false
+    @State private var dismissDragY: CGFloat = 0
 
     private var accent: Color { player.accentColor }
     private var track: Track? { player.currentTrack }
@@ -30,11 +32,12 @@ struct NowPlayingView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Top Drag Handle + Audio/Video 1-Tap Toggle
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 Capsule()
-                    .fill(.white.opacity(0.32))
-                    .frame(width: 40, height: 5)
-                    .padding(.top, 10)
+                    .fill(.white.opacity(0.30))
+                    .frame(width: 38, height: 4.5)
+                    .padding(.top, 8)
+                    .onTapGesture { dismiss() }
 
                 if mode == .artwork {
                     HStack {
@@ -105,6 +108,26 @@ struct NowPlayingView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .offset(y: dismissDragY)
+        .gesture(
+            DragGesture(minimumDistance: 24)
+                .onChanged { val in
+                    guard !isDraggingSlider else { return }
+                    if val.translation.height > 0 && abs(val.translation.height) > abs(val.translation.width) {
+                        dismissDragY = val.translation.height * 0.65
+                    }
+                }
+                .onEnded { val in
+                    guard !isDraggingSlider else { return }
+                    if val.translation.height > 110 {
+                        dismiss()
+                    } else {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                            dismissDragY = 0
+                        }
+                    }
+                }
+        )
         .background {
             BreathingMeshBackdrop(
                 artworkURL: track?.highResArtworkURL,
@@ -394,6 +417,7 @@ struct NowPlayingView: View {
                 duration: maxDur,
                 segments: player.sponsorSegments,
                 accent: accent,
+                hapticsEnabled: library.scrubHapticsEnabled,
                 isDragging: $isDraggingSlider,
                 onChanged: { newT in
                     dragTime = newT
@@ -484,18 +508,9 @@ struct NowPlayingView: View {
         }
         .padding(.top, 18)
 
-        HStack(spacing: 12) {
-            Image(systemName: "speaker.fill")
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.6))
-            SystemVolumeSlider()
-                .frame(height: 26)
-            Image(systemName: "speaker.wave.3.fill")
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.6))
-        }
-        .padding(.horizontal, 26)
-        .padding(.top, 14)
+        MinimalVolumeBar(accent: accent, hapticsEnabled: library.scrubHapticsEnabled)
+            .padding(.horizontal, 26)
+            .padding(.top, 14)
         .padding(.bottom, 6)
     }
 
@@ -696,19 +711,22 @@ struct HapticScrubBar: View {
     let duration: TimeInterval
     let segments: [SponsorSegment]
     let accent: Color
+    let hapticsEnabled: Bool
     @Binding var isDragging: Bool
     let onChanged: (TimeInterval) -> Void
     let onEnded: (TimeInterval) -> Void
+
+    @State private var lastHapticStep: Int = -1
 
     var body: some View {
         GeometryReader { geo in
             let width = max(geo.size.width, 1)
             let progress = min(1.0, max(0.0, currentTime / max(duration, 1)))
-            let barHeight: CGFloat = isDragging ? 11 : 5
+            let barHeight: CGFloat = isDragging ? 9.5 : 4.5
 
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(.white.opacity(0.22))
+                    .fill(.white.opacity(0.18))
                     .frame(height: barHeight)
 
                 // SponsorBlock markers
@@ -716,21 +734,15 @@ struct HapticScrubBar: View {
                     let sx = CGFloat(min(1.0, max(0.0, seg.start / max(duration, 1)))) * width
                     let ex = CGFloat(min(1.0, max(0.0, seg.end / max(duration, 1)))) * width
                     Capsule()
-                        .fill(Color.yellow.opacity(0.65))
+                        .fill(Color.yellow.opacity(0.55))
                         .frame(width: max(4, ex - sx), height: barHeight)
                         .offset(x: sx)
                 }
 
                 Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [.white, accent.opacity(0.95)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
+                    .fill(accent)
                     .frame(width: max(barHeight, CGFloat(progress) * width), height: barHeight)
-                    .shadow(color: isDragging ? accent.opacity(0.65) : .clear, radius: 6)
+                    .shadow(color: isDragging ? accent.opacity(0.45) : .clear, radius: 6)
             }
             .frame(maxHeight: .infinity)
             .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isDragging)
@@ -738,18 +750,30 @@ struct HapticScrubBar: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { drag in
+                        let ratio = Double(max(0, min(width, drag.location.x)) / width)
+                        let step = Int(ratio * 50) // Crisp haptic tick every 2%
                         if !isDragging {
                             isDragging = true
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            lastHapticStep = step
+                            if hapticsEnabled {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                        } else if step != lastHapticStep {
+                            lastHapticStep = step
+                            if hapticsEnabled {
+                                UISelectionFeedbackGenerator().selectionChanged()
+                            }
                         }
-                        let ratio = Double(max(0, min(width, drag.location.x)) / width)
                         onChanged(ratio * duration)
                     }
                     .onEnded { drag in
                         let ratio = Double(max(0, min(width, drag.location.x)) / width)
                         let finalT = ratio * duration
                         isDragging = false
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        lastHapticStep = -1
+                        if hapticsEnabled {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
                         onEnded(finalT)
                     }
             )
@@ -773,12 +797,100 @@ struct AirPlayPickerButton: UIViewRepresentable {
     }
 }
 
-struct SystemVolumeSlider: UIViewRepresentable {
-    func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView(frame: .zero)
-        view.tintColor = .white
-        return view
-    }
+/// Sleek Apple Music-style minimalist volume bar (zero clunky UIKit white circle thumb)
+struct MinimalVolumeBar: View {
+    let accent: Color
+    let hapticsEnabled: Bool
 
-    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+    @State private var volume: Float = AVAudioSession.sharedInstance().outputVolume
+    @State private var isDragging: Bool = false
+    @State private var lastTick: Int = -1
+    @State private var volumeObserver: NSKeyValueObservation?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: volume <= 0.01 ? "speaker.slash.fill" : "speaker.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .frame(width: 14)
+
+            GeometryReader { geo in
+                let width = max(geo.size.width, 1)
+                let barH: CGFloat = isDragging ? 8.5 : 4.5
+                let fillW = max(barH, CGFloat(min(1, max(0, volume))) * width)
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(.white.opacity(0.16))
+                        .frame(height: barH)
+
+                    Capsule()
+                        .fill(isDragging ? accent : .white.opacity(0.86))
+                        .frame(width: fillW, height: barH)
+                }
+                .frame(maxHeight: .infinity)
+                .animation(.spring(response: 0.20, dampingFraction: 0.78), value: isDragging)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { drag in
+                            let ratio = Float(max(0, min(width, drag.location.x)) / width)
+                            let step = Int(ratio * 24)
+                            if !isDragging {
+                                isDragging = true
+                                lastTick = step
+                            } else if step != lastTick {
+                                lastTick = step
+                                if hapticsEnabled {
+                                    UISelectionFeedbackGenerator().selectionChanged()
+                                }
+                            }
+                            volume = ratio
+                            SystemVolumeBridge.setVolume(ratio)
+                        }
+                        .onEnded { _ in
+                            isDragging = false
+                            lastTick = -1
+                        }
+                )
+            }
+            .frame(height: 22)
+
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .frame(width: 16)
+        }
+        .onAppear {
+            volume = AVAudioSession.sharedInstance().outputVolume
+            volumeObserver = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { _, change in
+                if let newVal = change.newValue {
+                    Task { @MainActor in
+                        if !isDragging {
+                            volume = newVal
+                        }
+                    }
+                }
+            }
+        }
+        .onDisappear {
+            volumeObserver?.invalidate()
+            volumeObserver = nil
+        }
+    }
+}
+
+private enum SystemVolumeBridge {
+    private static let hiddenVolumeView: MPVolumeView = {
+        let v = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
+        return v
+    }()
+
+    static func setVolume(_ value: Float) {
+        DispatchQueue.main.async {
+            if let slider = hiddenVolumeView.subviews.first(where: { $0 is UISlider }) as? UISlider {
+                slider.value = min(1, max(0, value))
+            }
+        }
+    }
 }

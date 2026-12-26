@@ -398,6 +398,7 @@ struct SettingsSheetView: View {
 
                 Section("Appearance") {
                     Toggle("Pure OLED Black Mode", isOn: $library.oledBlackMode)
+                    Toggle("Seekbar Scrub Haptics", isOn: $library.scrubHapticsEnabled)
                 }
 
                 Section("Diagnostics") {
