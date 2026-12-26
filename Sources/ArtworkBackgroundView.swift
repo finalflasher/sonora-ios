@@ -207,12 +207,17 @@ struct BreathingMeshBackdrop: View {
                         endPoint: .bottom
                     )
 
-                    // Smooth static top luminous bloom derived from album artwork
-                    Circle()
-                        .fill(accent.opacity(0.28))
-                        .frame(width: w * 1.05, height: w * 1.05)
-                        .blur(radius: 120)
-                        .offset(y: -h * 0.24)
+                    // Pure GPU RadialGradient atmospheric bloom (zero live blur rasterization = 120fps pull-down)
+                    RadialGradient(
+                        colors: [
+                            accent.opacity(0.32),
+                            mid.opacity(0.14),
+                            Color.clear
+                        ],
+                        center: UnitPoint(x: 0.5, y: 0.24),
+                        startRadius: 10,
+                        endRadius: w * 0.85
+                    )
 
                     // Subtle bottom dark scrim for crisp controls contrast
                     LinearGradient(
@@ -255,36 +260,38 @@ struct BeatReactiveArtworkView: View {
     }
 }
 
-/// Sleek 24-Bar Left-to-Right Frequency Spectrum Visualizer
+/// Ultra-thin, studio-minimal 36-bar Real-Time FFT Visualizer (Left = Bass, Center = Vocals, Right = Treble)
+/// Uses isolated @ObservedObject + Canvas so NowPlayingView NEVER re-renders during pull-down gestures!
 struct AudioSpectrumVisualizerView: View {
-    let bars: [CGFloat]
+    @ObservedObject var visualizer: VisualizerModel
     let isPlaying: Bool
     let accent: Color
 
     var body: some View {
-        HStack(alignment: .center, spacing: 3.5) {
-            ForEach(0..<bars.count, id: \.self) { idx in
-                let rawLevel = isPlaying ? max(0.10, min(1.0, bars[idx])) : 0.10
-                let pos = Double(idx) / Double(max(1, bars.count - 1))
-                // Gentle edge taper for refined pro-audio look
-                let envelope = 0.72 + 0.28 * sin(pos * .pi)
-                let barHeight = max(3.5, CGFloat(rawLevel * envelope) * 26.0)
+        Canvas { context, size in
+            let bars = visualizer.bars
+            let count = bars.count
+            guard count > 0, size.width > 0, size.height > 0 else { return }
 
-                Capsule(style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [accent, accent.opacity(0.55)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(maxWidth: .infinity)
-                    .frame(height: barHeight)
-                    .animation(.interpolatingSpring(stiffness: 260, damping: 22), value: rawLevel)
+            let barWidth: CGFloat = 2.2
+            let totalBarsW = CGFloat(count) * barWidth
+            let spacing = max(2.0, (size.width - totalBarsW) / CGFloat(max(1, count - 1)))
+            let maxH = size.height
+            let minH: CGFloat = 2.5
+
+            for i in 0..<count {
+                let raw = isPlaying ? max(0.06, min(1.0, bars[i])) : 0.06
+                let h = max(minH, raw * maxH)
+                let x = CGFloat(i) * (barWidth + spacing)
+                let y = (maxH - h) * 0.5
+                let rect = CGRect(x: x, y: y, width: barWidth, height: h)
+                let path = Path(roundedRect: rect, cornerRadius: barWidth * 0.5)
+                let alpha = 0.35 + Double(raw) * 0.65
+                context.fill(path, with: .color(accent.opacity(alpha)))
             }
         }
-        .frame(height: 28)
-        .padding(.horizontal, 2)
+        .frame(height: 22)
+        .allowsHitTesting(false)
     }
 }
 

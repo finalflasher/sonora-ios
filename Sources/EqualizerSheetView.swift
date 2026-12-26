@@ -6,7 +6,7 @@ struct EqualizerSheetView: View {
     @Environment(\.dismiss) var dismiss
 
     private let bandLabels = ["32", "64", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"]
-    private let accent = Color(red: 0.98, green: 0.18, blue: 0.28)
+    private var accent: Color { player.accentColor }
 
     var body: some View {
         NavigationStack {
@@ -190,6 +190,7 @@ struct EqualizerSheetView: View {
                 }
             }
         }
+        .tint(accent)
     }
 
     private var sleepBadgeText: String {
@@ -234,7 +235,7 @@ private struct VerticalEQSlider: View {
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
-            .gesture(
+            .highPriorityGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { drag in
                         let ratio = 1.0 - Double(max(0, min(h, drag.location.y)) / h)

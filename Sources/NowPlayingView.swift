@@ -70,7 +70,7 @@ struct NowPlayingView: View {
                 .onChanged { val in
                     guard !isDraggingSlider else { return }
                     if val.translation.height > 0 && abs(val.translation.height) > abs(val.translation.width) {
-                        dismissDragY = val.translation.height * 0.65
+                        dismissDragY = val.translation.height * 0.85
                     }
                 }
                 .onEnded { val in
@@ -202,11 +202,11 @@ struct NowPlayingView: View {
 
         if library.showAudioVisualizer {
             AudioSpectrumVisualizerView(
-                bars: player.spectrumBars,
+                visualizer: player.visualizer,
                 isPlaying: player.isPlaying,
                 accent: accent
             )
-            .padding(.horizontal, 26)
+            .padding(.horizontal, 24)
             .padding(.top, 14)
         }
 
@@ -734,7 +734,8 @@ struct AirPlayPickerButton: UIViewRepresentable {
     }
 }
 
-/// 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock (Artwork • Lyrics • EQ • AirPlay • Queue)
+/// 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock (Lyrics • EQ • AirPlay • Queue)
+/// Single unified gesture: releasing a swipe on Lyrics/EQ/Queue ALWAYS opens that panel (zero double-toggle!)
 struct SwipeableNowPlayingDock: View {
     @Binding var mode: NowPlayingView.BottomMode
     let eqActive: Bool
@@ -783,14 +784,14 @@ struct SwipeableNowPlayingDock: View {
                     Capsule()
                         .fill(
                             LinearGradient(
-                                colors: [accent.opacity(0.30), accent.opacity(0.14)],
+                                colors: [accent.opacity(0.32), accent.opacity(0.15)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
                         .overlay(
                             Capsule()
-                                .stroke(accent.opacity(0.45), lineWidth: 0.8)
+                                .stroke(accent.opacity(0.48), lineWidth: 0.8)
                         )
                         .frame(width: slotW, height: geo.size.height - pad * 2)
                         .scaleEffect(x: isDraggingPill ? 1.07 : 1.0, y: isDraggingPill ? 1.08 : 1.0)
@@ -805,50 +806,55 @@ struct SwipeableNowPlayingDock: View {
                 }
 
                 HStack(spacing: 0) {
-                    dockSlot(icon: "quote.bubble", active: (isDraggingPill ? hoveredIdx == 0 : mode == .lyrics)) {
-                        toggleMode(.lyrics)
-                    }
-                    dockSlot(icon: "slider.vertical.3", active: (isDraggingPill ? hoveredIdx == 1 : eqActive)) {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onOpenEQ()
-                    }
+                    dockIcon("quote.bubble", active: isDraggingPill ? hoveredIdx == 0 : mode == .lyrics)
+                    dockIcon("slider.vertical.3", active: isDraggingPill ? hoveredIdx == 1 : eqActive)
                     AirPlayPickerButton(accentColor: accent)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    dockSlot(icon: "list.bullet", active: (isDraggingPill ? hoveredIdx == 3 : mode == .queue)) {
-                        toggleMode(.queue)
-                    }
+                    dockIcon("list.bullet", active: isDraggingPill ? hoveredIdx == 3 : mode == .queue)
                 }
                 .padding(.horizontal, pad)
             }
             .contentShape(Capsule())
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 10)
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0)
                     .onChanged { val in
                         let localX = min(max(0, val.location.x - pad), innerW)
                         let idx = min(3, max(0, Int(localX / slotW)))
-                        isDraggingPill = true
-                        dragX = localX
-                        if idx != lastHapticIdx {
-                            lastHapticIdx = idx
-                            hoveredIdx = idx
-                            UISelectionFeedbackGenerator().selectionChanged()
+                        // Only enter swipe mode once finger moves slightly or touches non-AirPlay slot
+                        if abs(val.translation.width) > 6 || idx != 2 {
+                            isDraggingPill = true
+                            dragX = localX
+                            if idx != lastHapticIdx {
+                                lastHapticIdx = idx
+                                hoveredIdx = idx
+                                UISelectionFeedbackGenerator().selectionChanged()
+                            }
                         }
                     }
                     .onEnded { val in
                         let localX = min(max(0, val.location.x - pad), innerW)
                         let idx = min(3, max(0, Int(localX / slotW)))
+                        let wasSwipe = abs(val.translation.width) > 12
                         isDraggingPill = false
                         hoveredIdx = -1
                         lastHapticIdx = -1
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
                         switch idx {
-                        case 0: toggleMode(.lyrics)
-                        case 1: onOpenEQ()
-                        case 3: toggleMode(.queue)
-                        default:
+                        case 0:
                             withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                                mode = .artwork
+                                // Swipe onto Lyrics ALWAYS opens Lyrics; tap toggles
+                                mode = wasSwipe ? .lyrics : (mode == .lyrics ? .artwork : .lyrics)
                             }
+                        case 1:
+                            onOpenEQ()
+                        case 3:
+                            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                                // Swipe onto Queue ALWAYS opens Queue; tap toggles
+                                mode = wasSwipe ? .queue : (mode == .queue ? .artwork : .queue)
+                            }
+                        default:
+                            break
                         }
                     }
             )
@@ -856,22 +862,12 @@ struct SwipeableNowPlayingDock: View {
         .frame(height: 50)
     }
 
-    private func toggleMode(_ target: NowPlayingView.BottomMode) {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
-            mode = (mode == target) ? .artwork : target
-        }
-    }
-
-    private func dockSlot(icon: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 18, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? accent : .white.opacity(0.72))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+    private func dockIcon(_ name: String, active: Bool) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 18, weight: active ? .semibold : .medium))
+            .foregroundStyle(active ? accent : .white.opacity(0.72))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
     }
 }
 

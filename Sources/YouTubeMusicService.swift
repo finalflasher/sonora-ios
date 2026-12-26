@@ -293,6 +293,32 @@ final class YouTubeMusicService {
         return nil
     }
 
+    // MARK: - Live Autocomplete Search Suggestions
+    func fetchSearchSuggestions(query: String) async -> [String] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q.count >= 2,
+              let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=\(encoded)") else {
+            return []
+        }
+        do {
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 4
+            req.setValue(Self.uaChromeDesktop, forHTTPHeaderField: "User-Agent")
+            let (data, resp) = try await session.data(for: req)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let arr = try JSONSerialization.jsonObject(with: data) as? [Any],
+                  arr.count > 1,
+                  let list = arr[1] as? [String] else {
+                return []
+            }
+            return Array(list.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.prefix(8))
+        } catch {
+            return []
+        }
+    }
+
     // MARK: - Search (YouTube Music WEB_REMIX InnerTube)
     func search(query: String, filter: SearchFilter = .songs, filterAI: Bool = true) async -> [Track] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)

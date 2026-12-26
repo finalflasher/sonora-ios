@@ -23,10 +23,12 @@ final class AudioPlayerManager: ObservableObject {
     @Published var plainLyrics: String?
     @Published var isLoadingLyrics: Bool = false
 
-    // Beat-Reactive Visualizer & Palette
-    @Published var audioLevel: CGFloat = 0
-    @Published var bassLevel: CGFloat = 0
-    @Published var spectrumBars: [CGFloat] = Array(repeating: 0.10, count: 24)
+    // Isolated Real-Time FFT Visualizer (never triggers NowPlayingView body re-renders)
+    let visualizer = VisualizerModel()
+    var audioLevel: CGFloat = 0
+    var bassLevel: CGFloat = 0
+    var spectrumBars: [CGFloat] = Array(repeating: 0.06, count: 36)
+    private var engineFFT: RealTimeFFTProcessor?
     @Published var dominantColors: [Color] = ArtworkColorExtractor.defaultTheme.palette
     @Published var accentColor: Color = ArtworkColorExtractor.defaultTheme.accent
     @Published var deepTintColor: Color = ArtworkColorExtractor.defaultTheme.deepTint
@@ -69,6 +71,8 @@ final class AudioPlayerManager: ObservableObject {
     private var engineTimer: Timer?
     private var loadTask: Task<Void, Never>?
     private var precacheTask: Task<Void, Never>?
+    private var dspHandoffTask: Task<Void, Never>?
+    private var currentResolvedStream: ResolvedStream?
     private var skippedSegmentIDs: Set<UUID> = []
 
     private weak var library: LibraryStore?
@@ -143,6 +147,68 @@ final class AudioPlayerManager: ObservableObject {
             varispeed.rate = 1.0
             reverb.wetDryMix = 0
         }
+
+        let anyDSPActive = lib.eqPreset != .flat
+            || lib.eqBandGains.contains { abs($0) > 0.1 }
+            || lib.bassBoostAmount > 0.1
+            || lib.slowedReverbEnabled
+
+        if anyDSPActive && !isUsingEngine && !isVideoMode, let track = currentTrack {
+            activateEngineLiveForDSP(track: track)
+        }
+    }
+
+    private func activateEngineLiveForDSP(track: Track) {
+        dspHandoffTask?.cancel()
+        dspHandoffTask = Task {
+            let resumeTime = self.currentTime
+            let wasPlaying = self.isPlaying
+
+            // 1. Check offline or temp cache first (instant!)
+            if let lib = self.library, lib.isDownloaded(track.id) {
+                let url = lib.localAudioURL(for: track.id)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    self.hotSwapToEngine(localURL: url, track: track, seekTo: resumeTime, play: wasPlaying)
+                    return
+                }
+            }
+            if let cached = YouTubeMusicService.shared.cachedTempM4AIfExists(trackID: track.id) {
+                self.hotSwapToEngine(localURL: cached, track: track, seekTo: resumeTime, play: wasPlaying)
+                return
+            }
+
+            // 2. Download current M4A stream (e.g. JioSaavn 320 kbps ~0.5s) and hot-swap seamlessly
+            guard let stream = self.currentResolvedStream, !stream.isHLS else { return }
+            if let localFile = await YouTubeMusicService.shared.downloadToTempM4A(stream: stream, trackID: track.id) {
+                guard !Task.isCancelled, self.currentTrack?.id == track.id, !self.isUsingEngine else { return }
+                self.hotSwapToEngine(localURL: localFile, track: track, seekTo: self.currentTime, play: self.isPlaying)
+            }
+        }
+    }
+
+    private func hotSwapToEngine(localURL: URL, track: Track, seekTo time: TimeInterval, play: Bool) {
+        // Stop AVPlayer cleanly without clearing currentTrack
+        statusObserver?.invalidate()
+        statusObserver = nil
+        if let obs = timeObserver {
+            fallbackPlayer?.removeTimeObserver(obs)
+            timeObserver = nil
+        }
+        if let end = endObserver {
+            NotificationCenter.default.removeObserver(end)
+            endObserver = nil
+        }
+        fallbackPlayer?.pause()
+        fallbackPlayer = nil
+
+        beginLocalEnginePlayback(url: localURL, track: track)
+        if time > 0.5 {
+            seek(to: time)
+        }
+        if !play {
+            pause()
+        }
+        AppLogger.shared.log(.stream, "Hot-swapped to AVAudioEngine DSP at \(Int(time))s")
     }
 
     private func observeAudioInterruptions() {
@@ -557,10 +623,14 @@ final class AudioPlayerManager: ObservableObject {
             }
             guard !Task.isCancelled else { return }
 
+            let hasCustomEQ = (library?.eqBandGains ?? []).contains { abs($0) > 0.1 }
             let needsEngine = (library?.eqPreset ?? .flat) != .flat
+                || hasCustomEQ
                 || (library?.bassBoostAmount ?? 0) > 0.1
                 || (library?.slowedReverbEnabled ?? false)
                 || (library?.crossfadeSeconds ?? 0) > 0.1
+
+            self.currentResolvedStream = candidates.first
 
             // Fastest path: instant native AVPlayer streaming (<0.4s start) for BOTH direct M4A & HLS when DSP is flat!
             if !needsEngine, let first = candidates.first {
@@ -671,8 +741,16 @@ final class AudioPlayerManager: ObservableObject {
 
             let mixerFormat = engine.mainMixerNode.outputFormat(forBus: 0)
             if mixerFormat.sampleRate > 0 && mixerFormat.channelCount > 0 {
+                let fft = RealTimeFFTProcessor { [weak self] bars in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.isPlaying else { return }
+                        self.visualizer.update(bars: bars, realFFT: true)
+                    }
+                }
+                self.engineFFT = fft
+                let sr = mixerFormat.sampleRate
                 engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: mixerFormat) { [weak self] buffer, _ in
-                    self?.processAudioMeterBuffer(buffer)
+                    self?.processAudioMeterBuffer(buffer, fft: fft, sampleRate: sr)
                 }
                 tapInstalled = true
             }
@@ -721,56 +799,17 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private nonisolated func processAudioMeterBuffer(_ buffer: AVAudioPCMBuffer) {
+    private nonisolated func processAudioMeterBuffer(_ buffer: AVAudioPCMBuffer, fft: RealTimeFFTProcessor, sampleRate: Double) {
         guard let chData = buffer.floatChannelData?[0] else { return }
         let frameCount = Int(buffer.frameLength)
         guard frameCount > 0 else { return }
-
-        var sumSq: Float = 0
-        var lowSum: Float = 0
-        var prev: Float = 0
-        let barCount = 24
-        let strideLen = max(1, frameCount / barCount)
-        var bars = [CGFloat](repeating: 0.08, count: barCount)
-
-        for i in 0..<frameCount {
-            let s = chData[i]
-            sumSq += s * s
-            // Simple 1-pole low-pass estimate for bass punch
-            prev = prev * 0.88 + s * 0.12
-            lowSum += prev * prev
-        }
-
-        for b in 0..<barCount {
-            let start = b * strideLen
-            let end = min(frameCount, start + strideLen)
-            var segSum: Float = 0
-            for j in start..<end {
-                segSum += abs(chData[j])
-            }
-            let avg = segSum / Float(max(1, end - start))
-            bars[b] = CGFloat(min(1.0, max(0.08, avg * 3.4)))
-        }
-
-        let rms = sqrt(sumSq / Float(frameCount))
-        let bass = sqrt(lowSum / Float(frameCount))
-        let level = CGFloat(min(1.0, max(0.0, rms * 3.2)))
-        let bassLvl = CGFloat(min(1.0, max(0.0, bass * 5.2)))
-
-        Task { @MainActor [weak self] in
-            guard let self, self.isPlaying else { return }
-            self.audioLevel = self.audioLevel * 0.55 + level * 0.45
-            self.bassLevel = self.bassLevel * 0.50 + bassLvl * 0.50
-            for i in 0..<barCount {
-                self.spectrumBars[i] = self.spectrumBars[i] * 0.5 + bars[i] * 0.5
-            }
-        }
+        fft.processSamples(chData, count: frameCount, sampleRate: sampleRate)
     }
 
     private func decayMeters() {
         audioLevel = 0
         bassLevel = 0
-        spectrumBars = Array(repeating: 0.10, count: 24)
+        visualizer.reset()
     }
 
     private func startEngineProgressTimer() {
@@ -862,6 +901,12 @@ final class AudioPlayerManager: ObservableObject {
             item = AVPlayerItem(url: url)
         }
         item.preferredForwardBufferDuration = 2.0
+        AVPlayerSpectrumTap.attach(to: item) { [weak self] bars in
+            Task { @MainActor [weak self] in
+                guard let self, self.isPlaying else { return }
+                self.visualizer.update(bars: bars, realFFT: true)
+            }
+        }
 
         statusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
@@ -895,7 +940,7 @@ final class AudioPlayerManager: ObservableObject {
         avPlayer.automaticallyWaitsToMinimizeStalling = false
         self.fallbackPlayer = avPlayer
 
-        let interval = CMTime(seconds: 0.08, preferredTimescale: 600)
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cmTime in
             let sec = CMTimeGetSeconds(cmTime)
             let itemDur = avPlayer.currentItem?.duration
@@ -910,19 +955,16 @@ final class AudioPlayerManager: ObservableObject {
                 if self.isLoadingStream && playingNow {
                     self.isLoadingStream = false
                 }
-                if playingNow {
-                    // Smooth 24-band left-to-right frequency spectrum motion for streamed audio
-                    let count = self.spectrumBars.count
+                // Only if HLS stream doesn't expose an AVAssetTrack for real FFT tap, gently animate isolated visualizer
+                if playingNow && !self.visualizer.isRealFFTActive {
+                    let count = self.visualizer.bars.count
+                    var subtle = [CGFloat](repeating: 0.08, count: count)
                     for i in 0..<count {
                         let f = Double(i)
-                        let low = sin(sec * 5.2 + f * 0.42) * 0.34
-                        let mid = cos(sec * 8.7 - f * 0.65) * 0.24
-                        let hi = sin(sec * 13.4 + f * 1.15) * 0.16
-                        let target = CGFloat(min(0.98, max(0.14, 0.48 + low + mid + hi)))
-                        self.spectrumBars[i] = self.spectrumBars[i] * 0.42 + target * 0.58
+                        let v = 0.28 + sin(sec * 4.5 + f * 0.35) * 0.16 + cos(sec * 7.2 - f * 0.55) * 0.12
+                        subtle[i] = CGFloat(min(0.75, max(0.08, v)))
                     }
-                    self.audioLevel = self.spectrumBars[count / 2]
-                    self.bassLevel = self.spectrumBars[1]
+                    self.visualizer.update(bars: subtle, realFFT: false)
                 }
                 self.updateNowPlayingElapsedOnly()
                 self.syncLiveActivity(force: false)
@@ -1003,6 +1045,7 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private func cleanupAllPlayers() {
+        dspHandoffTask?.cancel()
         scheduleToken += 1
         engineTimer?.invalidate()
         engineTimer = nil
@@ -1031,7 +1074,7 @@ final class AudioPlayerManager: ObservableObject {
         decayMeters()
     }
 
-    // MARK: - Artwork Cache + Dynamic Monotone Theme + Lock Screen Metadata
+    // MARK: - Artwork Cache + Dynamic Vibrant Theme + Guaranteed Lock Screen Artwork
     private func loadLockScreenArtworkAndPalette(for track: Track) {
         if let cached = artworkImageCache[track.id] {
             let theme = ArtworkColorExtractor.extractMonotoneTheme(from: cached)
@@ -1041,18 +1084,46 @@ final class AudioPlayerManager: ObservableObject {
             updateNowPlayingInfo()
             return
         }
-        guard let url = track.highResArtworkURL else { return }
-        Task.detached(priority: .utility) {
+
+        var candidateURLs: [URL] = []
+        if let hi = track.highResArtworkURL { candidateURLs.append(hi) }
+        if !track.artworkURL.isEmpty, let raw = URL(string: track.artworkURL), !candidateURLs.contains(raw) {
+            candidateURLs.append(raw)
+        }
+        if let ytFallback = URL(string: "https://i.ytimg.com/vi/\(track.id)/hqdefault.jpg"), !candidateURLs.contains(ytFallback) {
+            candidateURLs.append(ytFallback)
+        }
+        guard !candidateURLs.isEmpty else { return }
+
+        Task.detached(priority: .userInitiated) {
             var loadedImage: UIImage? = nil
-            if let (data, resp) = try? await URLSession.shared.data(from: url),
-               (resp as? HTTPURLResponse)?.statusCode ?? 200 < 400,
-               let img = UIImage(data: data) {
-                loadedImage = img
-            } else if url.absoluteString.contains("maxresdefault.jpg"),
-                      let fallbackURL = URL(string: url.absoluteString.replacingOccurrences(of: "maxresdefault.jpg", with: "hqdefault.jpg")),
-                      let (data, _) = try? await URLSession.shared.data(from: fallbackURL),
-                      let img = UIImage(data: data) {
-                loadedImage = img
+            for u in candidateURLs {
+                var req = URLRequest(url: u)
+                req.timeoutInterval = 10
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   (resp as? HTTPURLResponse)?.statusCode ?? 200 < 400,
+                   let img = UIImage(data: data), img.size.width > 16 {
+                    // Render to crisp 600x600 sRGB bitmap so iOS Lock Screen MediaRemote NEVER shows a grey box
+                    let targetSize = CGSize(width: 600, height: 600)
+                    let format = UIGraphicsImageRendererFormat()
+                    format.scale = 1.0
+                    format.opaque = true
+                    let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+                    let rendered = renderer.image { _ in
+                        let aspect = max(targetSize.width / img.size.width, targetSize.height / img.size.height)
+                        let drawW = img.size.width * aspect
+                        let drawH = img.size.height * aspect
+                        let drawRect = CGRect(
+                            x: (targetSize.width - drawW) * 0.5,
+                            y: (targetSize.height - drawH) * 0.5,
+                            width: drawW,
+                            height: drawH
+                        )
+                        img.draw(in: drawRect)
+                    }
+                    loadedImage = rendered
+                    break
+                }
             }
 
             if let img = loadedImage {
@@ -1060,7 +1131,7 @@ final class AudioPlayerManager: ObservableObject {
                 await MainActor.run {
                     self.artworkImageCache[track.id] = img
                     if self.currentTrack?.id == track.id {
-                        withAnimation(.easeInOut(duration: 0.55)) {
+                        withAnimation(.easeInOut(duration: 0.45)) {
                             self.dominantColors = theme.palette
                             self.accentColor = theme.accent
                             self.deepTintColor = theme.deepTint
@@ -1089,7 +1160,13 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private func updateNowPlayingElapsedOnly() {
-        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else {
+            updateNowPlayingInfo()
+            return
+        }
+        if info[MPMediaItemPropertyArtwork] == nil, let track = currentTrack, let img = artworkImageCache[track.id] {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
         if duration > 0 {
