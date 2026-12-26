@@ -25,6 +25,7 @@ struct ContentView: View {
                     .allowsHitTesting(selectedTab == 2)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(.easeInOut(duration: 0.22), value: selectedTab)
             .background((library.oledBlackMode ? Color.black : Color(red: 0.035, green: 0.035, blue: 0.045)).ignoresSafeArea())
 
             // Floating Liquid Glass Stack: Swipeable MiniPlayer + 3-Tab Pill Bar
@@ -41,6 +42,7 @@ struct ContentView: View {
                     .padding(.horizontal, 38)
             }
             .padding(.bottom, 6)
+            .animation(.spring(response: 0.42, dampingFraction: 0.86), value: player.currentTrack?.id)
         }
         .fullScreenCover(isPresented: $showNowPlaying) {
             NowPlayingView()
@@ -187,6 +189,8 @@ struct SwipeableMiniPlayerBar: View {
     let onTap: () -> Void
 
     @State private var dragOffset: CGFloat = 0
+    @State private var swipeDirection: CGFloat = 1
+    @State private var didCrossThreshold = false
 
     private var progressRatio: CGFloat {
         guard player.duration > 0 else { return 0 }
@@ -198,21 +202,30 @@ struct SwipeableMiniPlayerBar: View {
 
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                ArtworkImageView(url: track.highResArtworkURL, cornerRadius: 10)
-                    .frame(width: 44, height: 44)
-                    .shadow(color: accent.opacity(0.45), radius: 6, y: 2)
+                // Animated track identity: artwork + titles slide/crossfade
+                // in the swipe direction instead of swapping abruptly.
+                HStack(spacing: 12) {
+                    ArtworkImageView(url: track.highResArtworkURL, cornerRadius: 10)
+                        .frame(width: 44, height: 44)
+                        .shadow(color: accent.opacity(0.35), radius: 6, y: 2)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(track.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
 
-                    Text(track.artist)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.68))
-                        .lineLimit(1)
+                        Text(track.artist)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.68))
+                            .lineLimit(1)
+                    }
                 }
+                .id(track.id)
+                .transition(.asymmetric(
+                    insertion: .move(edge: swipeDirection > 0 ? .trailing : .leading).combined(with: .opacity),
+                    removal: .move(edge: swipeDirection > 0 ? .leading : .trailing).combined(with: .opacity)
+                ))
 
                 Spacer(minLength: 4)
 
@@ -227,6 +240,7 @@ struct SwipeableMiniPlayerBar: View {
                         player.togglePlayPause()
                     } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .contentTransition(.symbolEffect(.replace))
                             .font(.system(size: 19, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(width: 34, height: 34)
@@ -236,6 +250,7 @@ struct SwipeableMiniPlayerBar: View {
 
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    swipeDirection = 1
                     player.nextTrack()
                 } label: {
                     Image(systemName: "forward.fill")
@@ -267,7 +282,7 @@ struct SwipeableMiniPlayerBar: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(
                     LinearGradient(
-                        colors: [accent.opacity(0.45), .white.opacity(0.12)],
+                        colors: [accent.opacity(0.28), .white.opacity(0.10)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
@@ -276,24 +291,37 @@ struct SwipeableMiniPlayerBar: View {
         )
         .shadow(color: .black.opacity(0.48), radius: 16, y: 6)
         .offset(x: dragOffset)
+        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: track.id)
+        .animation(.easeInOut(duration: 0.25), value: player.isPlaying)
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
         .gesture(
-            DragGesture(minimumDistance: 16)
+            DragGesture(minimumDistance: 14)
                 .onChanged { val in
-                    if abs(val.translation.width) > abs(val.translation.height) {
-                        dragOffset = val.translation.width * 0.45
+                    guard abs(val.translation.width) > abs(val.translation.height) else { return }
+                    // Finger-follow with gentle rubber-banding past 90pt.
+                    let dx = val.translation.width
+                    dragOffset = abs(dx) <= 90 ? dx * 0.85 : (dx > 0 ? 1 : -1) * (76.5 + (abs(dx) - 90) * 0.25)
+                    if abs(dx) > 55, !didCrossThreshold {
+                        didCrossThreshold = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    } else if abs(dx) <= 55 {
+                        didCrossThreshold = false
                     }
                 }
                 .onEnded { val in
                     let dx = val.translation.width
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                    let predicted = val.predictedEndTranslation.width
+                    didCrossThreshold = false
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
                         dragOffset = 0
                     }
-                    if dx < -55 {
+                    if dx < -55 || predicted < -140 {
+                        swipeDirection = 1
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         player.nextTrack()
-                    } else if dx > 55 {
+                    } else if dx > 55 || predicted > 140 {
+                        swipeDirection = -1
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         player.previousTrack()
                     }
@@ -307,6 +335,7 @@ struct TrackRowView: View {
     @EnvironmentObject var library: LibraryStore
 
     let track: Track
+    var showsDownloadButton: Bool = true
     let onPlay: () -> Void
 
     @State private var showPlaylistPicker = false
@@ -350,7 +379,7 @@ struct TrackRowView: View {
                 }
 
                 HStack(spacing: 4) {
-                    if library.isDownloaded(track.id) {
+                    if showsDownloadButton && library.isDownloaded(track.id) {
                         Image(systemName: "arrow.down.circle.fill")
                             .font(.caption2)
                             .foregroundStyle(accent)
@@ -366,41 +395,44 @@ struct TrackRowView: View {
                     }
                     if let sizeStr = library.formattedFileSize(for: track.id) {
                         Text("• \(sizeStr)")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(accent.opacity(0.9))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
                     }
                 }
             }
 
             Spacer(minLength: 6)
 
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                if library.isDownloaded(track.id) {
-                    library.removeDownload(track.id)
-                } else {
-                    library.downloadTrack(track)
-                }
-            } label: {
-                Group {
-                    if library.downloadingIDs.contains(track.id) {
-                        ProgressView()
-                            .tint(accent)
-                            .scaleEffect(0.72)
-                    } else if library.isDownloaded(track.id) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(accent)
+            if showsDownloadButton {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    if library.isDownloaded(track.id) {
+                        library.removeDownload(track.id)
                     } else {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.55))
+                        library.downloadTrack(track)
                     }
+                } label: {
+                    Group {
+                        if library.downloadingIDs.contains(track.id) {
+                            ProgressView()
+                                .tint(accent)
+                                .scaleEffect(0.72)
+                        } else if library.isDownloaded(track.id) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(accent)
+                        } else {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.55))
+                        }
+                    }
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
                 }
-                .frame(width: 32, height: 32)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             Menu {
                 Button {
@@ -490,8 +522,13 @@ struct TrackRowView: View {
                     .frame(width: 32, height: 32)
             }
         }
+        .animation(.easeInOut(duration: 0.22), value: isCurrent)
+        .animation(.easeInOut(duration: 0.18), value: player.isPlaying)
         .contentShape(Rectangle())
-        .onTapGesture(perform: onPlay)
+        .onTapGesture {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { onPlay() }
+        }
         .contextMenu {
             TrackContextMenuItems(
                 track: track,
