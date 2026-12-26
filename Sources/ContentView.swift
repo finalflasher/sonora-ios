@@ -313,7 +313,7 @@ struct TrackRowView: View {
     @State private var showArtistSheet = false
     @State private var showAlbumSheet = false
 
-    private let accent = Color(red: 0.98, green: 0.18, blue: 0.28)
+    private var accent: Color { player.accentColor }
     private var isCurrent: Bool { player.currentTrack?.id == track.id }
 
     var body: some View {
@@ -367,7 +367,35 @@ struct TrackRowView: View {
                 }
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if library.isDownloaded(track.id) {
+                    library.removeDownload(track.id)
+                } else {
+                    library.downloadTrack(track)
+                }
+            } label: {
+                Group {
+                    if library.downloadingIDs.contains(track.id) {
+                        ProgressView()
+                            .tint(accent)
+                            .scaleEffect(0.72)
+                    } else if library.isDownloaded(track.id) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(accent)
+                    } else {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                }
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
 
             Menu {
                 Button {

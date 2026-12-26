@@ -224,12 +224,22 @@ final class LibraryStore: ObservableObject {
                 Task { @MainActor in self.downloadingIDs.remove(track.id) }
             }
             let maxQ = preferMaxQuality
-            guard let resolved = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ),
-                  !resolved.isHLS else {
+            var resolved: ResolvedStream? = nil
+            if maxQ {
+                resolved = await JioSaavnService.shared.resolve320Stream(
+                    title: track.title,
+                    artist: track.artist,
+                    expectedDuration: track.durationSeconds
+                )
+            }
+            if resolved == nil {
+                resolved = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ)
+            }
+            guard let finalStream = resolved, !finalStream.isHLS else {
                 return
             }
             let dest = localAudioURL(for: track.id)
-            let ok = await YouTubeMusicService.shared.downloadToDestination(stream: resolved, dest: dest)
+            let ok = await YouTubeMusicService.shared.downloadToDestination(stream: finalStream, dest: dest)
             if ok {
                 await MainActor.run {
                     self.downloadedIDs.insert(track.id)
@@ -251,8 +261,18 @@ final class LibraryStore: ObservableObject {
         let maxQ = preferMaxQuality
         Task {
             for track in pending {
-                if let resolved = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ),
-                   !resolved.isHLS {
+                var resolved: ResolvedStream? = nil
+                if maxQ {
+                    resolved = await JioSaavnService.shared.resolve320Stream(
+                        title: track.title,
+                        artist: track.artist,
+                        expectedDuration: track.durationSeconds
+                    )
+                }
+                if resolved == nil {
+                    resolved = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ)
+                }
+                if let resolved, !resolved.isHLS {
                     let dest = localAudioURL(for: track.id)
                     let ok = await YouTubeMusicService.shared.downloadToDestination(stream: resolved, dest: dest)
                     await MainActor.run {

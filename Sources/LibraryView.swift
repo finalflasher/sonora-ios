@@ -19,12 +19,36 @@ struct LibraryView: View {
                 Section {
                     NavigationLink {
                         TrackCollectionDetailView(
-                            title: "Songs",
-                            tracks: library.savedTracks,
-                            emptyText: "Songs you save or favorite will appear here."
+                            title: "Downloads",
+                            tracks: library.downloadedTracks,
+                            emptyText: "Tap the download button on any song to save it offline at 320 kbps."
                         )
                     } label: {
-                        Label("Songs", systemImage: "music.note")
+                        HStack(spacing: 12) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(player.accentColor)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Downloads")
+                                    .font(.headline)
+                                Text(library.downloadingIDs.isEmpty
+                                     ? "\(library.downloadedIDs.count) offline songs (320 kbps)"
+                                     : "Downloading \(library.downloadingIDs.count) song(s)...")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if !library.downloadingIDs.isEmpty {
+                                ProgressView()
+                                    .tint(player.accentColor)
+                                    .scaleEffect(0.8)
+                            } else if !library.downloadedIDs.isEmpty {
+                                Text("\(library.downloadedIDs.count)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(player.accentColor)
+                            }
+                        }
+                        .padding(.vertical, 4)
                     }
 
                     NavigationLink {
@@ -46,19 +70,12 @@ struct LibraryView: View {
 
                     NavigationLink {
                         TrackCollectionDetailView(
-                            title: "Downloaded",
-                            tracks: library.downloadedTracks,
-                            emptyText: "Download any song or full playlist for offline playback."
+                            title: "Songs",
+                            tracks: library.savedTracks,
+                            emptyText: "Songs you save or favorite will appear here."
                         )
                     } label: {
-                        HStack {
-                            Label("Downloaded", systemImage: "arrow.down.circle.fill")
-                            Spacer()
-                            if !library.downloadedIDs.isEmpty {
-                                Text("\(library.downloadedIDs.count)")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                        Label("Songs", systemImage: "music.note")
                     }
                 }
 

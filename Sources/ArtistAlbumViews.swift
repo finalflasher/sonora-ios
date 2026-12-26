@@ -9,23 +9,24 @@ struct ArtistDetailView: View {
 
     @State private var pageData: ArtistPageData?
     @State private var isLoading: Bool = true
-    private let accent = Color(red: 0.98, green: 0.18, blue: 0.28)
+    private var accent: Color { player.accentColor }
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 22) {
-                // Hero Header
-                ZStack(alignment: .bottomLeading) {
-                    ArtworkImageView(url: pageData?.artworkURL, cornerRadius: 0)
-                        .frame(height: 260)
-                        .frame(maxWidth: .infinity)
-                        .overlay(
-                            LinearGradient(
-                                colors: [.clear, .black.opacity(0.55), library.oledBlackMode ? .black : Color(red: 0.05, green: 0.05, blue: 0.07)],
-                                startPoint: .top,
-                                endPoint: .bottom
+        GeometryReader { geo in
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 22) {
+                    // Hero Header (strictly width-clamped so wide artist banners NEVER overflow screen!)
+                    ZStack(alignment: .bottomLeading) {
+                        ArtworkImageView(url: pageData?.artworkURL, cornerRadius: 0)
+                            .frame(width: geo.size.width, height: 260)
+                            .clipped()
+                            .overlay(
+                                LinearGradient(
+                                    colors: [.clear, .black.opacity(0.55), library.oledBlackMode ? .black : Color(red: 0.05, green: 0.05, blue: 0.07)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
                             )
-                        )
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text("ARTIST")
@@ -147,6 +148,8 @@ struct ArtistDetailView: View {
 
                 Spacer(minLength: 130)
             }
+            .frame(width: geo.size.width, alignment: .leading)
+        }
         }
         .background(library.oledBlackMode ? Color.black.ignoresSafeArea() : Color(red: 0.05, green: 0.05, blue: 0.07).ignoresSafeArea())
         .ignoresSafeArea(edges: .top)

@@ -4,26 +4,67 @@ import MediaToolbox
 import Accelerate
 import SwiftUI
 
-/// Isolated ObservableObject for 30fps spectrum bars so NowPlayingView NEVER re-renders during pull-down/swipes!
+/// Isolated ObservableObject with 60fps spring-damped stabilization so bars glide like silk with ZERO jitter!
 @MainActor
 final class VisualizerModel: ObservableObject {
     @Published var bars: [CGFloat] = Array(repeating: 0.04, count: 40)
     @Published var isRealFFTActive: Bool = false
 
+    private var targetBars: [CGFloat] = Array(repeating: 0.04, count: 40)
+    private var smoothTimer: Timer?
+    private var lastSignalTime: CFAbsoluteTime = 0
+
     func update(bars newBars: [CGFloat], realFFT: Bool) {
         self.isRealFFTActive = realFFT
-        let n = min(self.bars.count, newBars.count)
+        self.lastSignalTime = CFAbsoluteTimeGetCurrent()
+        let n = min(self.targetBars.count, newBars.count)
         for i in 0..<n {
-            // Snappy punchy attack, clean fast decay so bass/vocals/treble never blend flat
-            let cur = self.bars[i]
-            let target = newBars[i]
-            let alpha: CGFloat = target > cur ? 0.80 : 0.36
-            self.bars[i] = cur + (target - cur) * alpha
+            // Gentle pre-filter on target so single-frame FFT spikes never cause harsh jitter
+            let prev = self.targetBars[i]
+            let incoming = newBars[i]
+            let blend: CGFloat = incoming > prev ? 0.55 : 0.35
+            self.targetBars[i] = prev + (incoming - prev) * blend
+        }
+        ensureSmoothTimer()
+    }
+
+    private func ensureSmoothTimer() {
+        guard smoothTimer == nil else { return }
+        smoothTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.stepSmoothFrame()
+            }
+        }
+    }
+
+    private func stepSmoothFrame() {
+        let now = CFAbsoluteTimeGetCurrent()
+        let stale = (now - lastSignalTime) > 0.45
+        var updated = bars
+        var anyMoving = false
+        for i in 0..<updated.count {
+            let cur = updated[i]
+            let tgt: CGFloat = stale ? 0.04 : targetBars[i]
+            // Asymmetric fluid motion: responsive rise (0.28), velvety liquid fall (0.12)
+            let rate: CGFloat = tgt > cur ? 0.28 : 0.12
+            let next = cur + (tgt - cur) * rate
+            if abs(next - cur) > 0.0015 {
+                anyMoving = true
+            }
+            updated[i] = next
+        }
+        bars = updated
+        if stale && !anyMoving {
+            smoothTimer?.invalidate()
+            smoothTimer = nil
         }
     }
 
     func reset() {
+        smoothTimer?.invalidate()
+        smoothTimer = nil
         isRealFFTActive = false
+        targetBars = Array(repeating: 0.04, count: 40)
         bars = Array(repeating: 0.04, count: 40)
     }
 }
@@ -147,18 +188,27 @@ final class RealTimeFFTProcessor {
             frameSumDB += db
         }
 
-        // Dynamic adaptive noise floor prevents quiet background energy from lifting all bars together
+        // Stabilized adaptive noise floor (0.94/0.06 damping eliminates sudden floor jumps)
         let meanDB = frameSumDB / Float(bandCount)
         let targetFloor = max(-44.0, min(-22.0, meanDB - 8.5))
-        runningFloor = runningFloor * 0.88 + targetFloor * 0.12
-        let ceiling: Float = runningFloor + 28.0
+        runningFloor = runningFloor * 0.94 + targetFloor * 0.06
+        let ceiling: Float = runningFloor + 29.0
 
-        var outBars = [CGFloat](repeating: 0.04, count: bandCount)
+        var rawNorm = [CGFloat](repeating: 0.04, count: bandCount)
         for b in 0..<bandCount {
             let linear = max(0.0, min(1.0, (rawDB[b] - runningFloor) / max(10.0, ceiling - runningFloor)))
-            // High-contrast gamma expansion (pow 2.15) makes bass kicks, vocals & treble visibly jump!
-            let expanded = pow(Double(linear), 2.15)
-            outBars[b] = CGFloat(max(0.04, min(1.0, expanded)))
+            // Balanced contrast curve (1.55) keeps Bass/Vocals/Treble clearly separated without jittery spikes
+            let expanded = pow(Double(linear), 1.55)
+            rawNorm[b] = CGFloat(max(0.04, min(1.0, expanded)))
+        }
+
+        // 3-tap spatial smoothing [0.20, 0.60, 0.20] creates fluid, organic wave motion across bars
+        var outBars = [CGFloat](repeating: 0.04, count: bandCount)
+        for b in 0..<bandCount {
+            let left = b > 0 ? rawNorm[b - 1] : rawNorm[b]
+            let mid = rawNorm[b]
+            let right = b < bandCount - 1 ? rawNorm[b + 1] : rawNorm[b]
+            outBars[b] = left * 0.20 + mid * 0.60 + right * 0.20
         }
 
         onSpectrum(outBars)

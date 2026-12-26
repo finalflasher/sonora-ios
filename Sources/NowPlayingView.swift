@@ -260,6 +260,34 @@ struct NowPlayingView: View {
             Spacer(minLength: 8)
 
             Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if library.isDownloaded(track.id) {
+                    library.removeDownload(track.id)
+                } else {
+                    library.downloadTrack(track)
+                }
+            } label: {
+                Group {
+                    if library.downloadingIDs.contains(track.id) {
+                        ProgressView()
+                            .tint(accent)
+                            .scaleEffect(0.75)
+                    } else if library.isDownloaded(track.id) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(accent)
+                    } else {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .frame(width: 36, height: 36)
+                .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 library.toggleFavorite(track)
             } label: {

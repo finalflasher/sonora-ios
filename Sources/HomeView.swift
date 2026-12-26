@@ -47,7 +47,7 @@ struct HomeView: View {
                                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                                     .foregroundStyle(.white.opacity(0.92))
                                 Spacer()
-                                Text("256 kbps HQ")
+                                Text("320 kbps HQ")
                                     .font(.system(size: 11, weight: .medium, design: .rounded))
                                     .foregroundStyle(.white.opacity(0.48))
                                 Image(systemName: "chevron.right")
