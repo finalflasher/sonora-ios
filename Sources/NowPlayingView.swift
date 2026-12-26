@@ -299,63 +299,24 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.plain)
 
-            Menu {
-                Button {
-                    showArtistSheet = true
-                } label: {
-                    Label("Go to Artist", systemImage: "music.mic")
-                }
-
-                if !track.album.isEmpty || track.albumBrowseID != nil {
-                    Button {
-                        showAlbumSheet = true
-                    } label: {
-                        Label("Go to Album", systemImage: "square.stack")
-                    }
-                }
-
-                Button {
-                    showEQSheet = true
-                } label: {
-                    Label("Audio Engine, EQ & Sleep Timer", systemImage: "slider.vertical.3")
-                }
-
-                Divider()
-
-                Button {
-                    showPlaylistPicker = true
-                } label: {
-                    Label("Add to Playlist", systemImage: "music.note.list")
-                }
-
-                if library.isDownloaded(track.id) {
-                    Button(role: .destructive) {
+            NowPlayingMoreMenu(
+                trackID: track.id,
+                hasAlbum: !track.album.isEmpty || track.albumBrowseID != nil,
+                isDownloaded: library.isDownloaded(track.id),
+                onArtist: { showArtistSheet = true },
+                onAlbum: { showAlbumSheet = true },
+                onEQ: { showEQSheet = true },
+                onPlaylist: { showPlaylistPicker = true },
+                onToggleDownload: {
+                    if library.isDownloaded(track.id) {
                         library.removeDownload(track.id)
-                    } label: {
-                        Label("Remove Download", systemImage: "trash")
-                    }
-                } else {
-                    Button {
+                    } else {
                         library.downloadTrack(track)
-                    } label: {
-                        Label("Download Offline", systemImage: "arrow.down.circle")
                     }
-                }
-
-                Divider()
-
-                Button {
-                    showLogs = true
-                } label: {
-                    Label("View Live Logs", systemImage: "terminal")
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
+                },
+                onLogs: { showLogs = true }
+            )
+            .equatable()
         }
         .padding(.horizontal, 26)
 
@@ -1041,5 +1002,71 @@ private enum SystemVolumeBridge {
                 slider.sendActions(for: .touchUpInside)
             }
         }
+    }
+}
+
+/// Isolated Equatable Menu so 0.25s playback time updates NEVER re-render or flicker/dim open menu items!
+private struct NowPlayingMoreMenu: View, Equatable {
+    let trackID: String
+    let hasAlbum: Bool
+    let isDownloaded: Bool
+    let onArtist: () -> Void
+    let onAlbum: () -> Void
+    let onEQ: () -> Void
+    let onPlaylist: () -> Void
+    let onToggleDownload: () -> Void
+    let onLogs: () -> Void
+
+    static func == (lhs: NowPlayingMoreMenu, rhs: NowPlayingMoreMenu) -> Bool {
+        lhs.trackID == rhs.trackID &&
+        lhs.hasAlbum == rhs.hasAlbum &&
+        lhs.isDownloaded == rhs.isDownloaded
+    }
+
+    var body: some View {
+        Menu {
+            Button(action: onArtist) {
+                Label("Go to Artist", systemImage: "music.mic")
+            }
+
+            if hasAlbum {
+                Button(action: onAlbum) {
+                    Label("Go to Album", systemImage: "square.stack")
+                }
+            }
+
+            Button(action: onEQ) {
+                Label("Audio Engine, EQ & Sleep Timer", systemImage: "slider.vertical.3")
+            }
+
+            Divider()
+
+            Button(action: onPlaylist) {
+                Label("Add to Playlist", systemImage: "music.note.list")
+            }
+
+            if isDownloaded {
+                Button(role: .destructive, action: onToggleDownload) {
+                    Label("Remove Download", systemImage: "trash")
+                }
+            } else {
+                Button(action: onToggleDownload) {
+                    Label("Download Offline", systemImage: "arrow.down.circle")
+                }
+            }
+
+            Divider()
+
+            Button(action: onLogs) {
+                Label("View Live Logs", systemImage: "terminal")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 36, height: 36)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .preferredColorScheme(.dark)
     }
 }

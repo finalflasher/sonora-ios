@@ -300,6 +300,89 @@ final class LibraryStore: ObservableObject {
         downloadedIDs.remove(trackID)
     }
 
+    func clearAllDownloads() {
+        for id in downloadedIDs {
+            try? FileManager.default.removeItem(at: localAudioURL(for: id))
+        }
+        downloadedIDs.removeAll()
+    }
+
+    func fileSizeBytes(for trackID: String) -> Int64? {
+        let url = localAudioURL(for: trackID)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber else {
+            return nil
+        }
+        return size.int64Value
+    }
+
+    func formattedFileSize(for trackID: String) -> String? {
+        guard let bytes = fileSizeBytes(for: trackID), bytes > 0 else { return nil }
+        return Self.formatBytes(bytes)
+    }
+
+    var totalDownloadsBytes: Int64 {
+        var total: Int64 = 0
+        for id in downloadedIDs {
+            if let b = fileSizeBytes(for: id) {
+                total += b
+            }
+        }
+        return total
+    }
+
+    var formattedTotalDownloadsSize: String {
+        Self.formatBytes(totalDownloadsBytes)
+    }
+
+    var deviceAvailableStorageBytes: Int64 {
+        let homeURL = URL(fileURLWithPath: NSHomeDirectory())
+        if let vals = try? homeURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]) {
+            if let important = vals.volumeAvailableCapacityForImportantUsage, important > 0 {
+                return important
+            }
+            if let avail = vals.volumeAvailableCapacity, avail > 0 {
+                return Int64(avail)
+            }
+        }
+        return 0
+    }
+
+    var deviceTotalStorageBytes: Int64 {
+        let homeURL = URL(fileURLWithPath: NSHomeDirectory())
+        if let vals = try? homeURL.resourceValues(forKeys: [.volumeTotalCapacityKey]),
+           let total = vals.volumeTotalCapacity, total > 0 {
+            return Int64(total)
+        }
+        return 0
+    }
+
+    var formattedAvailableStorage: String {
+        Self.formatBytes(deviceAvailableStorageBytes)
+    }
+
+    /// Average downloaded track size (falls back to ~8.5 MB for a 3.5-min 320 kbps AAC track)
+    var averageSongBytes: Int64 {
+        let count = Int64(downloadedIDs.count)
+        if count > 0 && totalDownloadsBytes > 0 {
+            return max(1_000_000, totalDownloadsBytes / count)
+        }
+        return 8_500_000
+    }
+
+    var estimatedAdditionalSongsCount: Int {
+        let free = deviceAvailableStorageBytes
+        guard free > 0 else { return 0 }
+        return Int(free / averageSongBytes)
+    }
+
+    static func formatBytes(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = bytes >= 1_000_000_000 ? [.useGB] : [.useMB, .useKB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: bytes)
+    }
+
     private func refreshDownloadedIDs() {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: offlineDir.path)) ?? []
         downloadedIDs = Set(files.filter { $0.hasSuffix(".m4a") }.map { $0.replacingOccurrences(of: ".m4a", with: "") })

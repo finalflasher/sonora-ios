@@ -74,10 +74,11 @@ final class AudioPlayerManager: ObservableObject {
     private var isUsingWebKit: Bool = false
     private var crossfadeTriggeredForToken: Int = -1
 
-    // True Overlapping Crossfade Engine
+    // True Overlapping Crossfade Engine + Rapid-Skip Generation Guard
     private var fadingOutPlayer: AVPlayer?
     private var crossfadeTask: Task<Void, Never>?
     private var autoCrossfadeTriggeredTrackID: String?
+    private var playbackGeneration: Int = 0
 
     // Fallback / Video AVPlayer
     private var fallbackPlayer: AVPlayer?
@@ -619,12 +620,15 @@ final class AudioPlayerManager: ObservableObject {
     // MARK: - Core Playback Start (Zero-Interruption Resolve + True Overlapping Crossfade)
     private func startPlayback(of track: Track, expandRadioIfNeeded: Bool) {
         loadTask?.cancel()
+        playbackGeneration += 1
+        let gen = playbackGeneration
 
         let cf = library?.crossfadeSeconds ?? 3.0
+        let isRapidSkipping = (crossfadeTask != nil) || isLoadingStream
         let hasActiveAudio = isPlaying && !isVideoMode && !isUsingWebKit && (
             fallbackPlayer != nil || (isUsingEngine && currentLocalAudioURL != nil)
         )
-        let shouldCrossfade = cf > 0.1 && hasActiveAudio && currentTrack?.id != track.id
+        let shouldCrossfade = cf > 0.1 && hasActiveAudio && !isRapidSkipping && currentTrack?.id != track.id
 
         if shouldCrossfade {
             // Keep currently playing song at 100% full volume with ZERO interruption
@@ -646,7 +650,7 @@ final class AudioPlayerManager: ObservableObject {
             if let lib = library, lib.isDownloaded(track.id) {
                 let localURL = lib.localAudioURL(for: track.id)
                 if FileManager.default.fileExists(atPath: localURL.path) {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, self.playbackGeneration == gen else { return }
                     let outgoing = shouldCrossfade ? self.detachActivePlayerForCrossfade() : nil
                     if shouldCrossfade { self.commitTrackMetadata(track) }
                     self.qualityBadge = "Offline AAC"
@@ -662,7 +666,7 @@ final class AudioPlayerManager: ObservableObject {
 
             // 2. Instant pre-cached temp M4A check (0.0s start!)
             if let cached = YouTubeMusicService.shared.cachedTempM4AIfExists(trackID: track.id) {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.playbackGeneration == gen else { return }
                 let outgoing = shouldCrossfade ? self.detachActivePlayerForCrossfade() : nil
                 if shouldCrossfade { self.commitTrackMetadata(track) }
                 self.qualityBadge = (library?.preferMaxQuality ?? true) ? "AAC Cached HQ" : "AAC Cached"
@@ -689,10 +693,10 @@ final class AudioPlayerManager: ObservableObject {
                 candidates = await YouTubeMusicService.shared.resolveAudioStreams(videoID: track.id, preferMaxQuality: maxQ)
             }
             guard !candidates.isEmpty else {
-                if !Task.isCancelled { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
+                if !Task.isCancelled, self.playbackGeneration == gen { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
                 return
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.playbackGeneration == gen else { return }
 
             let hasCustomEQ = (library?.eqBandGains ?? []).contains { abs($0) > 0.1 }
             let needsEngine = (library?.eqPreset ?? .flat) != .flat
@@ -705,9 +709,9 @@ final class AudioPlayerManager: ObservableObject {
                 if shouldCrossfade {
                     // Pre-buffer candidate until .readyToPlay WHILE current song keeps playing at 100% volume!
                     for (idx, cand) in candidates.enumerated() {
-                        guard !Task.isCancelled else { return }
+                        guard !Task.isCancelled, self.playbackGeneration == gen else { return }
                         if let (readyPlayer, readyItem) = await self.prepareReadyAVPlayer(url: cand.url, headers: cand.headers) {
-                            guard !Task.isCancelled else {
+                            guard !Task.isCancelled, self.playbackGeneration == gen else {
                                 readyPlayer.pause()
                                 return
                             }
@@ -725,7 +729,7 @@ final class AudioPlayerManager: ObservableObject {
                             return
                         }
                     }
-                    if !Task.isCancelled { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
+                    if !Task.isCancelled, self.playbackGeneration == gen { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
                     return
                 } else if let first = candidates.first {
                     let rest = Array(candidates.dropFirst())
@@ -741,9 +745,9 @@ final class AudioPlayerManager: ObservableObject {
             // DSP path (10-Band EQ / Bass Boost / Slowed / Reverb): download verified M4A to temp cache while old track keeps playing
             let m4aList = candidates.filter { !$0.isHLS }
             for cand in m4aList {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.playbackGeneration == gen else { return }
                 if let localFile = await YouTubeMusicService.shared.downloadToTempM4A(stream: cand, trackID: track.id) {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, self.playbackGeneration == gen else { return }
                     self.currentResolvedStream = cand
                     let outgoing = shouldCrossfade ? self.detachActivePlayerForCrossfade() : nil
                     if shouldCrossfade { self.commitTrackMetadata(track) }
@@ -760,9 +764,9 @@ final class AudioPlayerManager: ObservableObject {
             // Automatic fallback to instant native AVPlayer streaming if DSP download failed
             if shouldCrossfade {
                 for (idx, cand) in candidates.enumerated() {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, self.playbackGeneration == gen else { return }
                     if let (readyPlayer, readyItem) = await self.prepareReadyAVPlayer(url: cand.url, headers: cand.headers) {
-                        guard !Task.isCancelled else {
+                        guard !Task.isCancelled, self.playbackGeneration == gen else {
                             readyPlayer.pause()
                             return
                         }
@@ -779,10 +783,10 @@ final class AudioPlayerManager: ObservableObject {
                         return
                     }
                 }
-                if !Task.isCancelled { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
+                if !Task.isCancelled, self.playbackGeneration == gen { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
                 return
             } else if let first = candidates.first {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.playbackGeneration == gen else { return }
                 self.currentResolvedStream = first
                 self.qualityBadge = first.bitrateLabel
                 AppLogger.shared.log(.stream, "Fallback instant native stream [\(first.sourceName)] -> \(first.bitrateLabel)")
@@ -791,7 +795,7 @@ final class AudioPlayerManager: ObservableObject {
                 return
             }
 
-            if !Task.isCancelled { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
+            if !Task.isCancelled, self.playbackGeneration == gen { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
         }
     }
 
@@ -929,6 +933,7 @@ final class AudioPlayerManager: ObservableObject {
             } else {
                 incomingAVPlayer?.volume = 1.0
             }
+            self.crossfadeTask = nil
         }
     }
 
@@ -1079,6 +1084,9 @@ final class AudioPlayerManager: ObservableObject {
 
     private func onEngineTick() {
         guard isPlaying else { return }
+        if isUsingEngine && crossfadeTask == nil && engine.mainMixerNode.outputVolume < 0.98 {
+            engine.mainMixerNode.outputVolume = 1.0
+        }
 
         if isVideoMode, let vp = videoPlayer {
             let sec = CMTimeGetSeconds(vp.currentTime())
@@ -1218,6 +1226,9 @@ final class AudioPlayerManager: ObservableObject {
                 }
                 if self.isLoadingStream && playingNow {
                     self.isLoadingStream = false
+                }
+                if self.crossfadeTask == nil && avPlayer.volume < 0.98 {
+                    avPlayer.volume = 1.0
                 }
                 // Only if HLS stream doesn't expose an AVAssetTrack for real FFT tap, gently animate isolated visualizer
                 if playingNow && !self.visualizer.isRealFFTActive {

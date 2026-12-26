@@ -21,7 +21,8 @@ struct LibraryView: View {
                         TrackCollectionDetailView(
                             title: "Downloads",
                             tracks: library.downloadedTracks,
-                            emptyText: "Tap the download button on any song to save it offline at 320 kbps."
+                            emptyText: "Tap the download button on any song to save it offline at 320 kbps.",
+                            isDownloadsView: true
                         )
                     } label: {
                         HStack(spacing: 12) {
@@ -32,7 +33,9 @@ struct LibraryView: View {
                                 Text("Downloads")
                                     .font(.headline)
                                 Text(library.downloadingIDs.isEmpty
-                                     ? "\(library.downloadedIDs.count) offline songs (320 kbps)"
+                                     ? (library.downloadedIDs.isEmpty
+                                        ? "0 songs • \(library.formattedAvailableStorage) free"
+                                        : "\(library.downloadedIDs.count) songs • \(library.formattedTotalDownloadsSize) used")
                                      : "Downloading \(library.downloadingIDs.count) song(s)...")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -219,15 +222,43 @@ struct TrackCollectionDetailView: View {
     let title: String
     let tracks: [Track]
     let emptyText: String
+    var isDownloadsView: Bool = false
 
-    private let accent = Color(red: 0.98, green: 0.18, blue: 0.28)
+    @State private var showClearAllConfirm = false
+    private var accent: Color { player.accentColor }
 
     var body: some View {
         Group {
-            if tracks.isEmpty {
+            if tracks.isEmpty && !isDownloadsView {
                 ContentUnavailableView(title, systemImage: "music.note", description: Text(emptyText))
             } else {
                 List {
+                    if isDownloadsView {
+                        Section {
+                            downloadsStorageCard
+                                .listRowBackground(Color.clear)
+                                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                        }
+                    }
+
+                    if tracks.isEmpty {
+                        Section {
+                            VStack(spacing: 8) {
+                                Image(systemName: "arrow.down.circle")
+                                    .font(.largeTitle)
+                                    .foregroundStyle(.secondary)
+                                Text("No Downloaded Songs Yet")
+                                    .font(.headline)
+                                Text(emptyText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 28)
+                            .listRowBackground(Color.clear)
+                        }
+                    } else {
                     Section {
                         VStack(spacing: 10) {
                             HStack(spacing: 10) {
@@ -297,6 +328,7 @@ struct TrackCollectionDetailView: View {
                             }
                         }
                     }
+                    }
                 }
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
@@ -307,5 +339,131 @@ struct TrackCollectionDetailView: View {
             }
         }
         .navigationTitle(title)
+        .alert("Clear All Downloads?", isPresented: $showClearAllConfirm) {
+            Button("Delete All (\(library.formattedTotalDownloadsSize))", role: .destructive) {
+                library.clearAllDownloads()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This will remove all offline audio files from your iPhone.")
+        }
+    }
+
+    private var downloadsStorageCard: some View {
+        let usedBytes = library.totalDownloadsBytes
+        let freeBytes = library.deviceAvailableStorageBytes
+        let totalBytes = max(1, library.deviceTotalStorageBytes)
+        let usedFraction = min(1.0, max(0.0, Double(usedBytes) / Double(totalBytes)))
+        let otherUsedFraction = min(1.0, max(0.0, Double(max(0, totalBytes - freeBytes - usedBytes)) / Double(totalBytes)))
+        let estMore = library.estimatedAdditionalSongsCount
+        let avgStr = LibraryStore.formatBytes(library.averageSongBytes)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("Offline Storage", systemImage: "internaldrive.fill")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Spacer()
+                if !library.downloadedIDs.isEmpty {
+                    Button("Clear All") {
+                        showClearAllConfirm = true
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.red)
+                }
+            }
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("USED")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    Text(library.formattedTotalDownloadsSize)
+                        .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(accent)
+                    Text("\(library.downloadedIDs.count) songs")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("AVAILABLE")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    Text(library.formattedAvailableStorage)
+                        .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.white)
+                    Text("iPhone free")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("CAN FIT")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    Text("~\(estMore.formatted())")
+                        .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.green)
+                    Text("more songs")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            GeometryReader { geo in
+                let w = max(1, geo.size.width)
+                let otherW = w * CGFloat(otherUsedFraction)
+                let sonoraW = max(usedBytes > 0 ? 4 : 0, w * CGFloat(usedFraction))
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(.white.opacity(0.12))
+                    HStack(spacing: 1) {
+                        if otherW > 0 {
+                            Rectangle()
+                                .fill(.white.opacity(0.32))
+                                .frame(width: otherW)
+                        }
+                        if sonoraW > 0 {
+                            Rectangle()
+                                .fill(accent)
+                                .frame(width: sonoraW)
+                        }
+                    }
+                    .clipShape(Capsule())
+                }
+            }
+            .frame(height: 7)
+
+            HStack(spacing: 12) {
+                HStack(spacing: 4) {
+                    Circle().fill(accent).frame(width: 7, height: 7)
+                    Text("Sonora")
+                }
+                HStack(spacing: 4) {
+                    Circle().fill(.white.opacity(0.35)).frame(width: 7, height: 7)
+                    Text("Other Apps")
+                }
+                Spacer()
+                Text("Avg ~\(avgStr)/song")
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(.white.opacity(0.10), lineWidth: 0.7)
+        )
     }
 }

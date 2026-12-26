@@ -364,6 +364,11 @@ struct TrackRowView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
+                    if let sizeStr = library.formattedFileSize(for: track.id) {
+                        Text("• \(sizeStr)")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(accent.opacity(0.9))
+                    }
                 }
             }
 
