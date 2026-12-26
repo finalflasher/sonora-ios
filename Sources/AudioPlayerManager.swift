@@ -147,13 +147,14 @@ final class AudioPlayerManager: ObservableObject {
 
     private func configureDynamicsLimiter() {
         let au = dynamicsLimiter.audioUnit
-        // Studio soft-knee Dolby/JamesDSP-style output limiter (prevents harsh speaker clipping!)
-        AudioUnitSetParameter(au, kDynamicsProcessorParam_Threshold, kAudioUnitScope_Global, 0, -5.5, 0)
-        AudioUnitSetParameter(au, kDynamicsProcessorParam_HeadRoom, kAudioUnitScope_Global, 0, 5.5, 0)
-        AudioUnitSetParameter(au, kDynamicsProcessorParam_ExpansionRatio, kAudioUnitScope_Global, 0, 1.0, 0)
-        AudioUnitSetParameter(au, kDynamicsProcessorParam_AttackTime, kAudioUnitScope_Global, 0, 0.002, 0)
-        AudioUnitSetParameter(au, kDynamicsProcessorParam_ReleaseTime, kAudioUnitScope_Global, 0, 0.085, 0)
-        AudioUnitSetParameter(au, kDynamicsProcessorParam_OverallGain, kAudioUnitScope_Global, 0, 1.0, 0)
+        let scope = AudioUnitScope(kAudioUnitScope_Global)
+        // Studio soft-knee Dolby/JamesDSP-style output limiter (Apple DynamicsProcessor param IDs 0,1,2,4,5,6)
+        _ = AudioUnitSetParameter(au, AudioUnitParameterID(0), scope, 0, -5.5, 0)   // Threshold (dB)
+        _ = AudioUnitSetParameter(au, AudioUnitParameterID(1), scope, 0, 5.5, 0)    // HeadRoom (dB)
+        _ = AudioUnitSetParameter(au, AudioUnitParameterID(2), scope, 0, 1.0, 0)    // ExpansionRatio
+        _ = AudioUnitSetParameter(au, AudioUnitParameterID(4), scope, 0, 0.002, 0)  // AttackTime (s)
+        _ = AudioUnitSetParameter(au, AudioUnitParameterID(5), scope, 0, 0.085, 0)  // ReleaseTime (s)
+        _ = AudioUnitSetParameter(au, AudioUnitParameterID(6), scope, 0, 1.0, 0)    // OverallGain / MasterGain (dB)
     }
 
     func applyDSPSettings() {
@@ -1052,17 +1053,6 @@ final class AudioPlayerManager: ObservableObject {
         } catch {
             AppLogger.shared.log(.warn, "AVAudioEngine init fallback: \(error.localizedDescription)")
             beginFallbackAVPlayer(url: url, track: track)
-        }
-    }
-
-    private func fadeInMainMixer(duration: Double) {
-        let steps = 12
-        let interval = duration / Double(steps)
-        Task {
-            for step in 1...steps {
-                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
-                self.engine.mainMixerNode.outputVolume = min(1.0, Float(step) / Float(steps))
-            }
         }
     }
 

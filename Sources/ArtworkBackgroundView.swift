@@ -260,37 +260,62 @@ struct BeatReactiveArtworkView: View {
     }
 }
 
-/// Ultra-thin, studio-minimal 36-bar Real-Time FFT Visualizer (Left = Bass, Center = Vocals, Right = Treble)
-/// Uses isolated @ObservedObject + Canvas so NowPlayingView NEVER re-renders during pull-down gestures!
+/// Full-Artwork Overlaid Faded 40-Bar High-Sensitivity Real-Time FFT Visualizer
+/// Left = Bass (32-220Hz), Center = Vocals (220Hz-3.8kHz), Right = Treble (3.8-15.5kHz)
 struct AudioSpectrumVisualizerView: View {
     @ObservedObject var visualizer: VisualizerModel
     let isPlaying: Bool
     let accent: Color
 
     var body: some View {
-        Canvas { context, size in
-            let bars = visualizer.bars
-            let count = bars.count
-            guard count > 0, size.width > 0, size.height > 0 else { return }
+        ZStack(alignment: .bottom) {
+            // Subtle bottom fade scrim so artwork remains vivid while thin spectrum bars stay legible
+            LinearGradient(
+                colors: [
+                    Color.clear,
+                    Color.black.opacity(0.22),
+                    Color.black.opacity(0.54)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
 
-            let barWidth: CGFloat = 2.2
-            let totalBarsW = CGFloat(count) * barWidth
-            let spacing = max(2.0, (size.width - totalBarsW) / CGFloat(max(1, count - 1)))
-            let maxH = size.height
-            let minH: CGFloat = 2.5
+            Canvas { context, size in
+                let bars = visualizer.bars
+                let count = bars.count
+                guard count > 0, size.width > 0, size.height > 0 else { return }
 
-            for i in 0..<count {
-                let raw = isPlaying ? max(0.06, min(1.0, bars[i])) : 0.06
-                let h = max(minH, raw * maxH)
-                let x = CGFloat(i) * (barWidth + spacing)
-                let y = (maxH - h) * 0.5
-                let rect = CGRect(x: x, y: y, width: barWidth, height: h)
-                let path = Path(roundedRect: rect, cornerRadius: barWidth * 0.5)
-                let alpha = 0.35 + Double(raw) * 0.65
-                context.fill(path, with: .color(accent.opacity(alpha)))
+                let insetX: CGFloat = 14
+                let usableW = max(1, size.width - insetX * 2)
+                let barWidth: CGFloat = 2.2
+                let totalBarsW = CGFloat(count) * barWidth
+                let spacing = max(2.0, (usableW - totalBarsW) / CGFloat(max(1, count - 1)))
+                let maxH = size.height * 0.86
+                let minH: CGFloat = 3.0
+
+                for i in 0..<count {
+                    let raw = isPlaying ? max(0.04, min(1.0, bars[i])) : 0.04
+                    let h = max(minH, raw * maxH)
+                    let x = insetX + CGFloat(i) * (barWidth + spacing)
+                    let y = size.height - h - 10
+                    let rect = CGRect(x: x, y: y, width: barWidth, height: h)
+                    let path = Path(roundedRect: rect, cornerRadius: barWidth * 0.5)
+                    let alpha = 0.24 + Double(raw) * 0.54 // Tasteful faded translucency over artwork
+                    context.fill(path, with: .color(accent.opacity(alpha)))
+                }
             }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black.opacity(0.75), location: 0.25),
+                        .init(color: .black, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
         }
-        .frame(height: 22)
         .allowsHitTesting(false)
     }
 }
