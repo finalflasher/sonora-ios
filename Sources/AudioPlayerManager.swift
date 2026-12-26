@@ -534,13 +534,14 @@ final class AudioPlayerManager: ObservableObject {
                 return
             }
 
-            // 3. Resolve all verified candidates (IOS-HLS instant + IOS_MUSIC 256kbps + ANDROID_VR + fallbacks)
+            // 3. Resolve Vektor-grade verified candidates (VISIONOS -> IOS_PRODUCER -> WEB_EMBEDDED -> ANDROID_VR -> ANDROID_MUSIC -> Piped/Invidious)
             let maxQ = library?.preferMaxQuality ?? true
             let candidates = await YouTubeMusicService.shared.resolveAudioStreams(videoID: track.id, preferMaxQuality: maxQ)
             guard !candidates.isEmpty else {
                 if !Task.isCancelled {
-                    self.beginWebKitPlayback(track: track)
-                    self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
+                    self.errorMessage = "Stream unavailable. Tap to retry."
+                    self.isPlaying = false
+                    self.isLoadingStream = false
                 }
                 return
             }
@@ -551,22 +552,18 @@ final class AudioPlayerManager: ObservableObject {
                 || (library?.slowedReverbEnabled ?? false)
                 || (library?.crossfadeSeconds ?? 0) > 0.1
 
-            // Fastest path: instant HLS streaming (<0.4s start, zero 403) when DSP is flat
-            if !needsEngine, let hlsIdx = candidates.firstIndex(where: { $0.isHLS }) {
-                let hls = candidates[hlsIdx]
-                var rest = candidates
-                rest.remove(at: hlsIdx)
-                self.qualityBadge = hls.bitrateLabel
-                AppLogger.shared.log(.stream, "Instant HLS stream [\(hls.sourceName)] -> \(hls.bitrateLabel)")
-                self.beginFallbackAVPlayer(url: hls.url, headers: hls.headers, track: track, remainingCandidates: rest)
+            // Fastest path: instant native AVPlayer streaming (<0.4s start) for BOTH direct M4A & HLS when DSP is flat!
+            if !needsEngine, let first = candidates.first {
+                let rest = Array(candidates.dropFirst())
+                self.qualityBadge = first.bitrateLabel
+                AppLogger.shared.log(.stream, "Instant native stream [\(first.sourceName)] -> \(first.bitrateLabel)")
+                self.beginFallbackAVPlayer(url: first.url, headers: first.headers, track: track, remainingCandidates: rest)
                 self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
                 return
             }
 
-            // DSP / Direct M4A path: try chunked Range M4A candidates first, auto-falling back to HLS if needed
+            // DSP path (10-Band EQ / Bass Boost / Slowed+Reverb / Crossfade): download verified M4A to temp cache -> AVAudioEngine
             let m4aList = candidates.filter { !$0.isHLS }
-            let hlsList = candidates.filter { $0.isHLS }
-
             for cand in m4aList {
                 guard !Task.isCancelled else { return }
                 if let localFile = await YouTubeMusicService.shared.downloadToTempM4A(stream: cand, trackID: track.id) {
@@ -578,19 +575,20 @@ final class AudioPlayerManager: ObservableObject {
                 }
             }
 
-            // Automatic fallback to HLS instant stream if all direct M4A downloads failed
-            if let hls = hlsList.first {
+            // Automatic fallback to instant native AVPlayer streaming if DSP download failed
+            if let first = candidates.first {
                 guard !Task.isCancelled else { return }
-                self.qualityBadge = hls.bitrateLabel
-                AppLogger.shared.log(.stream, "Fallback instant HLS [\(hls.sourceName)] -> \(hls.bitrateLabel)")
-                self.beginFallbackAVPlayer(url: hls.url, headers: hls.headers, track: track, remainingCandidates: Array(hlsList.dropFirst()))
+                self.qualityBadge = first.bitrateLabel
+                AppLogger.shared.log(.stream, "Fallback instant native stream [\(first.sourceName)] -> \(first.bitrateLabel)")
+                self.beginFallbackAVPlayer(url: first.url, headers: first.headers, track: track, remainingCandidates: Array(candidates.dropFirst()))
                 self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
                 return
             }
 
             if !Task.isCancelled {
-                self.beginWebKitPlayback(track: track)
-                self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
+                self.errorMessage = "Stream unavailable. Tap to retry."
+                self.isPlaying = false
+                self.isLoadingStream = false
             }
         }
     }
@@ -870,25 +868,12 @@ final class AudioPlayerManager: ObservableObject {
                     if let nextCand = remainingCandidates.first, self.currentTrack?.id == track.id {
                         AppLogger.shared.log(.stream, "Auto-switching to backup [\(nextCand.sourceName)]...")
                         let tail = Array(remainingCandidates.dropFirst())
-                        if nextCand.isHLS {
-                            self.qualityBadge = nextCand.bitrateLabel
-                            self.beginFallbackAVPlayer(url: nextCand.url, headers: nextCand.headers, track: track, remainingCandidates: tail)
-                        } else {
-                            Task {
-                                if let local = await YouTubeMusicService.shared.downloadToTempM4A(stream: nextCand, trackID: track.id),
-                                   self.currentTrack?.id == track.id {
-                                    self.qualityBadge = nextCand.bitrateLabel
-                                    self.beginLocalEnginePlayback(url: local, track: track)
-                                } else if self.currentTrack?.id == track.id {
-                                    self.errorMessage = "Playback failed. Tap to retry."
-                                    self.isPlaying = false
-                                    self.isLoadingStream = false
-                                }
-                            }
-                        }
+                        self.qualityBadge = nextCand.bitrateLabel
+                        self.beginFallbackAVPlayer(url: nextCand.url, headers: nextCand.headers, track: track, remainingCandidates: tail)
                     } else if self.currentTrack?.id == track.id {
-                        AppLogger.shared.log(.stream, "AVPlayer failed -> switching to WebKit Audio Engine")
-                        self.beginWebKitPlayback(track: track)
+                        self.errorMessage = "Playback failed. Tap to retry."
+                        self.isPlaying = false
+                        self.isLoadingStream = false
                     }
                 default:
                     break

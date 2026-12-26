@@ -14,7 +14,11 @@ struct HomeView: View {
     @State private var showEQ: Bool = false
     @State private var showLogin: Bool = false
 
-    private let accent = Color(red: 0.98, green: 0.18, blue: 0.28)
+    private var appVersionDisplay: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.3.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "8"
+        return "\(short) (Build \(build))"
+    }
 
     private var greeting: String {
         let hour = Calendar.current.component(.hour, from: Date())
@@ -344,7 +348,11 @@ struct SettingsSheetView: View {
     @State private var showLogs = false
     @State private var showEQ = false
 
-    private let accent = Color(red: 0.98, green: 0.18, blue: 0.28)
+    private var appVersionDisplay: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.3.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "8"
+        return "\(short) (Build \(build))"
+    }
 
     var body: some View {
         NavigationStack {
@@ -410,7 +418,7 @@ struct SettingsSheetView: View {
                 }
 
                 Section("About Sonora") {
-                    LabeledContent("Version", value: "2.0.0 (Build 5)")
+                    LabeledContent("Version", value: appVersionDisplay)
                     LabeledContent("Audio Engine", value: "AVAudioEngine + 10-Band EQ")
                     LabeledContent("Offline Tracks", value: "\(library.downloadedIDs.count)")
                 }
@@ -434,5 +442,6 @@ struct SettingsSheetView: View {
                     .environmentObject(library)
             }
         }
+        .tint(player.accentColor)
     }
 }

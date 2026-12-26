@@ -29,7 +29,7 @@ struct SearchView: View {
                 if isSearching {
                     Spacer()
                     ProgressView("Searching YouTube Music...")
-                        .tint(Color(red: 0.98, green: 0.18, blue: 0.28))
+                        .tint(player.accentColor)
                     Spacer()
                 } else if !results.isEmpty {
                     List {

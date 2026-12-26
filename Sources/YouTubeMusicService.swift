@@ -166,12 +166,52 @@ final class YouTubeMusicService {
 
     private let aiSlopKeywords: [String] = [
         "ai cover", "ai voice", "ai generated", "ai song", "ai version",
-        "voice clone", "suno ai", "udio", "rvc cover", "(ai)", "[ai]"
+        "voice clone", "suno ai", "udio", "rvc cover", "(ai)", "[ai]",
+        "ai music", "ai remix", "ai singer", "ai vocal", "ai parody"
+    ]
+
+    private let nonAudioSongKeywords: [String] = [
+        "full video", "official video", "music video", "video song", "lyrical video",
+        "4k video", "hd video", "8k video", "official teaser", "teaser", "trailer",
+        "behind the scenes", "making of", "status video", "whatsapp status",
+        "jukebox", "non stop", "non-stop", "nonstop", "party mix", "dj mix",
+        "megamix", "mashup video", "all trending", "top 50", "top 100",
+        "playlist", "shorts", "podcast", "full episode", "audio jukebox",
+        "1 hour", "2 hour", "3 hour", "hour loop", "continuous mix"
     ]
 
     func isLikelyAICover(_ track: Track) -> Bool {
         let combined = "\(track.title) \(track.artist)".lowercased()
         return aiSlopKeywords.contains { combined.contains($0) }
+    }
+
+    func isPureAudioSong(_ track: Track) -> Bool {
+        let titleLower = track.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let artistLower = track.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let combined = "\(titleLower) \(artistLower)"
+
+        // Reject broken / deleted / grey placeholder artwork cards
+        let art = track.artworkURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if art.isEmpty || art.contains("no_thumbnail") || art.contains("default_playlist") || art.contains("c0x00ffffff") {
+            return false
+        }
+
+        // Reject long mixes/jukeboxes (>10 min) and ultra-short teasers/shorts (<45s) when duration is known
+        if track.durationSeconds > 600 || (track.durationSeconds > 0 && track.durationSeconds < 45) {
+            return false
+        }
+
+        // Reject video songs, compilations, jukeboxes, playlists, podcasts
+        if nonAudioSongKeywords.contains(where: { combined.contains($0) }) {
+            return false
+        }
+
+        // Reject ALL-CAPS generic compilation titles like "ALL TRENDING HINDI SONGS"
+        if titleLower.contains("trending") && (titleLower.contains("songs") || titleLower.contains("hits")) {
+            return false
+        }
+
+        return true
     }
 
     private func attachAuthIfAvailable(to req: inout URLRequest, origin: String = "https://music.youtube.com") {
@@ -211,14 +251,21 @@ final class YouTubeMusicService {
         ]
     }
 
+    private static let uaVisionOS = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    private static let uaIOSProducer = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+    private static let uaChromeDesktop = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+    private static let uaAndroidVR165 = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+    private static let uaAndroidVR143 = "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 10; Quest Build/QP1A.190711.020) gzip"
+    private static let uaAndroidMusic = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip"
+
     private func ensureVisitorData() async -> String? {
         if let cached = cachedVisitorData, !cached.isEmpty { return cached }
         guard let url = URL(string: "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false") else { return nil }
         let body: [String: Any] = [
             "context": [
                 "client": [
-                    "clientName": "IOS",
-                    "clientVersion": "20.10.4",
+                    "clientName": "VISIONOS",
+                    "clientVersion": "1.02",
                     "hl": "en",
                     "gl": "IN"
                 ]
@@ -227,16 +274,17 @@ final class YouTubeMusicService {
         do {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue("5", forHTTPHeaderField: "X-YouTube-Client-Name")
-            req.setValue("20.10.4", forHTTPHeaderField: "X-YouTube-Client-Version")
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.setValue(Self.uaVisionOS, forHTTPHeaderField: "User-Agent")
+            req.setValue("101", forHTTPHeaderField: "X-YouTube-Client-Name")
+            req.setValue("1.02", forHTTPHeaderField: "X-YouTube-Client-Version")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
             let (data, _) = try await session.data(for: req)
             if let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                let respCtx = root["responseContext"] as? [String: Any],
-               let vd = respCtx["visitorData"] as? String {
+               let vd = respCtx["visitorData"] as? String, !vd.isEmpty {
                 cachedVisitorData = vd
-                AppLogger.record(.net, "Fetched fresh visitorData (\(vd.prefix(12))...)")
+                AppLogger.record(.net, "Fetched VISIONOS visitorData (\(vd.prefix(12))...)")
                 return vd
             }
         } catch {
@@ -264,8 +312,6 @@ final class YouTubeMusicService {
         switch filter {
         case .songs:
             body["params"] = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
-        case .videos:
-            body["params"] = "EgWKAQIQAWoKEAkQBRAKEAMQBA%3D%3D"
         case .all:
             break
         }
@@ -274,12 +320,13 @@ final class YouTubeMusicService {
             let req = try webRemixRequest(endpoint: "search", body: body)
             let (data, _) = try await session.data(for: req)
             let json = try JSONSerialization.jsonObject(with: data)
-            var tracks = parseTracksRecursively(from: json)
+            var tracks = parseTracksRecursively(from: json, songsOnly: true)
 
             var seen = Set<String>()
             tracks = tracks.filter { t in
                 guard !seen.contains(t.id) else { return false }
                 seen.insert(t.id)
+                guard isPureAudioSong(t) else { return false }
                 return !filterAI || !isLikelyAICover(t)
             }
             AppLogger.record(.net, "Search '\(trimmed)' -> \(tracks.count) tracks")
@@ -488,10 +535,10 @@ final class YouTubeMusicService {
     // MARK: - Curated Home Discovery Sections
     func fetchHomeSections(filterAI: Bool = true) async -> [HomeSection] {
         let queries: [(title: String, subtitle: String, query: String)] = [
-            ("Top Picks for You", "Trending in India", "Top Bollywood Hindi hits 2025 2026"),
-            ("Punjabi Essentials", "Fresh Beats", "Latest Punjabi hits Karan Aujla Diljit AP Dhillon"),
-            ("Global Pop & Chill", "Curated Mix", "Global top songs pop hits"),
-            ("Late Night Lo-Fi", "Focus & Relax", "Hindi Lofi chill beats")
+            ("Top Picks for You", "Trending Audio", "Arijit Singh Pritam Shashwat Sachdev Bollywood songs"),
+            ("Punjabi Essentials", "Fresh Beats", "Karan Aujla Diljit Dosanjh AP Dhillon Shubh songs"),
+            ("Global Pop", "Top Audio Hits", "The Weeknd Billie Eilish Sabrina Carpenter Dua Lipa songs"),
+            ("Late Night Chill", "Acoustic & Lo-Fi", "Anuv Jain Mitraz Prateek Kuhad Hindi acoustic songs")
         ]
 
         return await withTaskGroup(of: (Int, HomeSection?).self) { group in
@@ -528,6 +575,7 @@ final class YouTubeMusicService {
             tracks = tracks.filter { t in
                 guard !seen.contains(t.id) else { return false }
                 seen.insert(t.id)
+                guard isPureAudioSong(t) else { return false }
                 return !filterAI || !isLikelyAICover(t)
             }
             AppLogger.record(.net, "Autoplay queue for \(seedVideoID) -> \(tracks.count) tracks")
@@ -578,32 +626,109 @@ final class YouTubeMusicService {
         }
     }
 
-    // MARK: - Probe Stream Playability
+    // MARK: - Vektor-Grade 2-Stage Byte & HLS Segment Probe
     private func probeStreamURL(_ url: URL, headers: [String: String], isHLS: Bool) async -> Bool {
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 7
-        if !isHLS {
-            req.setValue("bytes=65536-131071", forHTTPHeaderField: "Range")
+        if isHLS {
+            return await probeHlsManifestAndSegment(url, headers: headers)
         }
-        for (k, v) in headers {
-            req.setValue(v, forHTTPHeaderField: k)
-        }
+        return await probeDirectByteUrl(url, headers: headers)
+    }
+
+    private func probeDirectByteUrl(_ url: URL, headers: [String: String]) async -> Bool {
+        // Probe 1: First 1 KB with Accept-Encoding: identity
+        var req1 = URLRequest(url: url)
+        req1.httpMethod = "GET"
+        req1.timeoutInterval = 7
+        req1.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        req1.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        for (k, v) in headers { req1.setValue(v, forHTTPHeaderField: k) }
+
         do {
-            let (data, resp) = try await session.data(for: req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            if (200..<300).contains(code) && !data.isEmpty {
-                return true
+            let (d1, r1) = try await session.data(for: req1)
+            let c1 = (r1 as? HTTPURLResponse)?.statusCode ?? -1
+            guard (c1 == 200 || c1 == 206), !d1.isEmpty else {
+                AppLogger.record(.warn, "Probe1 rejected HTTP \(c1)")
+                return false
             }
-            AppLogger.record(.warn, "Probe rejected HTTP \(code) for \(isHLS ? "HLS" : "M4A")")
-            return false
+
+            // Probe 2: 128 KB offset (catches YouTube PoToken/SABR 403 mid-stream blocks)
+            var req2 = URLRequest(url: url)
+            req2.httpMethod = "GET"
+            req2.timeoutInterval = 7
+            req2.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            req2.setValue("bytes=131072-132095", forHTTPHeaderField: "Range")
+            for (k, v) in headers { req2.setValue(v, forHTTPHeaderField: k) }
+
+            let (_, r2) = try await session.data(for: req2)
+            let c2 = (r2 as? HTTPURLResponse)?.statusCode ?? -1
+            let ok2 = (c2 == 200 || c2 == 206 || c2 == 416)
+            if !ok2 {
+                AppLogger.record(.warn, "Probe2 (128KB) rejected HTTP \(c2)")
+            }
+            return ok2
         } catch {
-            AppLogger.record(.warn, "Probe error: \(error.localizedDescription)")
+            AppLogger.record(.warn, "Direct probe error: \(error.localizedDescription)")
             return false
         }
     }
 
-    // MARK: - Multi-Client Verified Ad-Free Stream Resolver (with YT Music Max Quality itag 141)
+    private func probeHlsManifestAndSegment(_ masterURL: URL, headers: [String: String]) async -> Bool {
+        var reqM = URLRequest(url: masterURL)
+        reqM.httpMethod = "GET"
+        reqM.timeoutInterval = 7
+        for (k, v) in headers { reqM.setValue(v, forHTTPHeaderField: k) }
+
+        do {
+            let (dM, rM) = try await session.data(for: reqM)
+            guard (rM as? HTTPURLResponse)?.statusCode == 200,
+                  let m3u8 = String(data: dM, encoding: .utf8),
+                  m3u8.contains("#EXTM3U") else {
+                return false
+            }
+
+            guard let firstChildStr = m3u8.components(separatedBy: .newlines)
+                .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+                .first(where: { $0.hasPrefix("http://") || $0.hasPrefix("https://") }),
+                  let firstChildURL = URL(string: firstChildStr) else {
+                return false
+            }
+
+            let segmentURL: URL
+            if firstChildStr.contains(".m3u8") || firstChildStr.contains("manifest.googlevideo.com") {
+                var reqC = URLRequest(url: firstChildURL)
+                reqC.httpMethod = "GET"
+                reqC.timeoutInterval = 7
+                for (k, v) in headers { reqC.setValue(v, forHTTPHeaderField: k) }
+                let (dC, rC) = try await session.data(for: reqC)
+                guard (rC as? HTTPURLResponse)?.statusCode == 200,
+                      let sub = String(data: dC, encoding: .utf8),
+                      let segStr = sub.components(separatedBy: .newlines)
+                        .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+                        .first(where: { $0.hasPrefix("http://") || $0.hasPrefix("https://") }),
+                      let sURL = URL(string: segStr) else {
+                    return false
+                }
+                segmentURL = sURL
+            } else {
+                segmentURL = firstChildURL
+            }
+
+            var reqS = URLRequest(url: segmentURL)
+            reqS.httpMethod = "GET"
+            reqS.timeoutInterval = 7
+            reqS.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            reqS.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+            for (k, v) in headers { reqS.setValue(v, forHTTPHeaderField: k) }
+            let (_, rS) = try await session.data(for: reqS)
+            let cS = (rS as? HTTPURLResponse)?.statusCode ?? -1
+            return cS == 200 || cS == 206
+        } catch {
+            AppLogger.record(.warn, "HLS probe error: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    // MARK: - Vektor Multi-Client Verified Ad-Free Stream Resolver
     func resolveAudioStream(videoID: String, preferMaxQuality: Bool = true) async -> ResolvedStream? {
         let candidates = await resolveAudioStreams(videoID: videoID, preferMaxQuality: preferMaxQuality)
         return candidates.first
@@ -612,19 +737,18 @@ final class YouTubeMusicService {
     func resolveVideoStream(videoID: String) async -> ResolvedStream? {
         AppLogger.record(.stream, "Resolving Video stream for \(videoID)...")
         let visitorData = await ensureVisitorData()
-        let ua = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)"
         let cands = await queryPlayerEndpoint(
             videoID: videoID,
-            name: "IOS",
-            headerID: "5",
-            version: "20.10.4",
+            name: "VISIONOS",
+            headerID: "101",
+            version: "1.02",
             host: "https://www.youtube.com",
-            ua: ua,
+            ua: Self.uaVisionOS,
             useAuth: false,
             preferHLS: true,
             wantVideo: true,
             visitorData: visitorData,
-            extra: ["deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82"]
+            extra: ["deviceMake": "Apple", "deviceModel": "RealityDevice17,1", "osName": "visionOS", "osVersion": "26.5.23O471"]
         )
         for cand in cands {
             if await probeStreamURL(cand.url, headers: cand.headers, isHLS: cand.isHLS) {
@@ -636,7 +760,7 @@ final class YouTubeMusicService {
     }
 
     func resolveAudioStreams(videoID: String, preferMaxQuality: Bool = true) async -> [ResolvedStream] {
-        AppLogger.record(.stream, "Resolving fast stream for videoId=\(videoID)...")
+        AppLogger.record(.stream, "Resolving Vektor-grade stream for videoId=\(videoID)...")
         let visitorData = await ensureVisitorData()
         let hasAuth = YouTubeAuthManager.shared.cookieHeader != nil
 
@@ -649,89 +773,112 @@ final class YouTubeMusicService {
             let useAuth: Bool
             let preferHLS: Bool
             let extra: [String: Any]
+            let embedUrl: String?
         }
 
         var clients: [ClientSpec] = []
 
-        // 1. Signed-in YT Music Max Quality (itag 141 — 256 kbps AAC / HQ HLS)
+        // 1. Signed-in YT Music Max Quality (itag 141 — 256 kbps AAC)
         if preferMaxQuality && hasAuth {
             clients.append(ClientSpec(
                 name: "IOS_MUSIC",
                 headerID: "26",
-                version: "7.25",
+                version: "7.29",
                 host: "https://music.youtube.com",
-                ua: "com.google.ios.youtubemusic/7.25 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+                ua: "com.google.ios.youtubemusic/7.29 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
                 useAuth: true,
-                preferHLS: true,
-                extra: ["deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82"]
+                preferHLS: false,
+                extra: ["deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82"],
+                embedUrl: nil
             ))
         }
 
-        // 2. Check if WebKit already captured a verified direct audio URL for this track
-        if let capURL = capturedWebKitAudioURLs[videoID] {
-            let capHeaders = ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"]
-            if await probeStreamURL(capURL, headers: capHeaders, isHLS: false) {
-                return [ResolvedStream(url: capURL, bitrateLabel: "AAC HQ", isHLS: false, headers: capHeaders, sourceName: "WebKit-M4A")]
-            }
-        }
-
-        // 3. WEB_SAFARI (returns HLS with zero PoToken) + IOS HLS + ANDROID_VR + fallbacks
+        // 2. Vektor's exact proven working clients (VISIONOS -> IOS_PRODUCER -> WEB_EMBEDDED_PLAYER -> ANDROID_VR -> ANDROID_MUSIC)
         clients.append(contentsOf: [
             ClientSpec(
-                name: "WEB",
-                headerID: "1",
-                version: "2.20250312.04.00",
+                name: "VISIONOS",
+                headerID: "101",
+                version: "1.02",
                 host: "https://www.youtube.com",
-                ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15",
-                useAuth: hasAuth,
-                preferHLS: true,
-                extra: [:]
+                ua: Self.uaVisionOS,
+                useAuth: false,
+                preferHLS: false,
+                extra: ["deviceMake": "Apple", "deviceModel": "RealityDevice17,1", "osName": "visionOS", "osVersion": "26.5.23O471"],
+                embedUrl: nil
             ),
             ClientSpec(
-                name: "IOS",
-                headerID: "5",
-                version: "20.10.4",
+                name: "IOS_PRODUCER",
+                headerID: "92",
+                version: "0.147.945",
                 host: "https://www.youtube.com",
-                ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+                ua: Self.uaIOSProducer,
                 useAuth: false,
-                preferHLS: true,
-                extra: ["deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82"]
+                preferHLS: false,
+                extra: ["deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82"],
+                embedUrl: nil
+            ),
+            ClientSpec(
+                name: "WEB_EMBEDDED_PLAYER",
+                headerID: "56",
+                version: "1.20260708.01.00",
+                host: "https://www.youtube.com",
+                ua: Self.uaChromeDesktop,
+                useAuth: false,
+                preferHLS: false,
+                extra: [:],
+                embedUrl: "https://www.youtube.com/"
             ),
             ClientSpec(
                 name: "ANDROID_VR",
                 headerID: "28",
-                version: "1.61.48",
+                version: "1.65.10",
                 host: "https://www.youtube.com",
-                ua: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                ua: Self.uaAndroidVR165,
                 useAuth: false,
                 preferHLS: false,
-                extra: ["deviceMake": "Oculus", "deviceModel": "Quest 3", "osName": "Android", "osVersion": "12L", "androidSdkVersion": 32]
+                extra: ["deviceMake": "Oculus", "deviceModel": "Quest 3", "osName": "Android", "osVersion": "12L", "androidSdkVersion": 32],
+                embedUrl: nil
+            ),
+            ClientSpec(
+                name: "ANDROID_VR",
+                headerID: "28",
+                version: "1.43.32",
+                host: "https://www.youtube.com",
+                ua: Self.uaAndroidVR143,
+                useAuth: false,
+                preferHLS: false,
+                extra: ["deviceMake": "Oculus", "deviceModel": "Quest", "osName": "Android", "osVersion": "10", "androidSdkVersion": 29],
+                embedUrl: nil
             ),
             ClientSpec(
                 name: "ANDROID_MUSIC",
                 headerID: "21",
-                version: "7.25.51",
+                version: "7.29.52",
                 host: "https://music.youtube.com",
-                ua: "com.google.android.apps.youtube.music/7.25.51 (Linux; U; Android 14; Pixel 8 Pro) gzip",
+                ua: Self.uaAndroidMusic,
                 useAuth: hasAuth,
                 preferHLS: false,
-                extra: ["androidSdkVersion": 34, "osName": "Android", "osVersion": "14"]
-            ),
-            ClientSpec(
-                name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-                headerID: "85",
-                version: "2.0",
-                host: "https://www.youtube.com",
-                ua: "Mozilla/5.0 (PlayStation; PlayStation 5/2.26) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0 Safari/605.1.15",
-                useAuth: hasAuth,
-                preferHLS: false,
-                extra: [:]
+                extra: ["osName": "Android", "osVersion": "14", "androidSdkVersion": 34],
+                embedUrl: nil
             )
         ])
 
+        // If user is signed in, also allow authenticated VISIONOS retry after anonymous attempts
+        if hasAuth {
+            clients.append(ClientSpec(
+                name: "VISIONOS",
+                headerID: "101",
+                version: "1.02",
+                host: "https://www.youtube.com",
+                ua: Self.uaVisionOS,
+                useAuth: true,
+                preferHLS: false,
+                extra: ["deviceMake": "Apple", "deviceModel": "RealityDevice17,1", "osName": "visionOS", "osVersion": "26.5.23O471"],
+                embedUrl: nil
+            ))
+        }
+
         var verified: [ResolvedStream] = []
-        var hasHLS = false
-        var hasM4A = false
 
         for spec in clients {
             let candidates = await queryPlayerEndpoint(
@@ -745,25 +892,18 @@ final class YouTubeMusicService {
                 preferHLS: spec.preferHLS,
                 wantVideo: false,
                 visitorData: visitorData,
-                extra: spec.extra
+                extra: spec.extra,
+                embedUrl: spec.embedUrl
             )
 
             for cand in candidates {
-                if cand.isHLS && hasHLS { continue }
                 let ok = await probeStreamURL(cand.url, headers: cand.headers, isHLS: cand.isHLS)
                 if ok {
-                    AppLogger.record(.stream, "VERIFIED [\(cand.sourceName)] -> \(cand.bitrateLabel)")
+                    AppLogger.record(.stream, "VERIFIED OK [\(cand.sourceName)] -> \(cand.bitrateLabel)")
                     verified.append(cand)
-                    if cand.isHLS { hasHLS = true } else { hasM4A = true }
+                    // Return immediately on first verified stream for instant <0.4s playback!
+                    return verified
                 }
-            }
-
-            // Once we have at least one fast HLS AND one direct M4A (or 2+ verified streams), stop immediately for max speed!
-            if hasHLS && hasM4A {
-                return verified
-            }
-            if hasHLS && !preferMaxQuality {
-                return verified
             }
         }
 
@@ -791,7 +931,8 @@ final class YouTubeMusicService {
         preferHLS: Bool,
         wantVideo: Bool,
         visitorData: String?,
-        extra: [String: Any]
+        extra: [String: Any],
+        embedUrl: String? = nil
     ) async -> [ResolvedStream] {
         guard let url = URL(string: "\(host)/youtubei/v1/player?prettyPrint=false") else {
             return []
@@ -800,37 +941,37 @@ final class YouTubeMusicService {
         var clientDict: [String: Any] = [
             "clientName": name,
             "clientVersion": version,
+            "userAgent": ua,
             "hl": "en",
             "gl": "IN"
         ]
-        if let vd = visitorData {
+        if let vd = visitorData, !vd.isEmpty {
             clientDict["visitorData"] = vd
         }
         for (k, v) in extra {
             clientDict[k] = v
         }
 
-        var body: [String: Any] = [
-            "context": ["client": clientDict],
+        var contextDict: [String: Any] = ["client": clientDict]
+        if let emb = embedUrl {
+            contextDict["thirdParty"] = ["embedUrl": emb]
+        }
+
+        let body: [String: Any] = [
+            "context": contextDict,
             "videoId": videoID,
             "contentCheckOk": true,
             "racyCheckOk": true
         ]
-        if name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" {
-            body["context"] = [
-                "client": clientDict,
-                "thirdParty": ["embedUrl": "https://www.youtube.com/"]
-            ]
-        }
 
         do {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
             req.setValue(ua, forHTTPHeaderField: "User-Agent")
             req.setValue(headerID, forHTTPHeaderField: "X-YouTube-Client-Name")
             req.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
-            if let vd = visitorData {
+            if let vd = visitorData, !vd.isEmpty {
                 req.setValue(vd, forHTTPHeaderField: "X-Goog-Visitor-Id")
             }
             if useAuth {
@@ -865,7 +1006,7 @@ final class YouTubeMusicService {
                let hlsURL = URL(string: hlsStr) {
                 hlsCandidate = ResolvedStream(
                     url: hlsURL,
-                    bitrateLabel: wantVideo ? "Video HD" : "HLS Adaptive",
+                    bitrateLabel: wantVideo ? "Video HD" : "HLS HQ",
                     isHLS: true,
                     headers: playHeaders,
                     sourceName: "\(name)-HLS"
@@ -883,7 +1024,7 @@ final class YouTubeMusicService {
                 if let best = sortedMuxed.first {
                     muxedCandidate = ResolvedStream(
                         url: best.url,
-                        bitrateLabel: wantVideo ? "Video \(best.height)p" : "MP4 Audio",
+                        bitrateLabel: wantVideo ? "Video \(best.height)p" : "MP4 HQ",
                         isHLS: false,
                         headers: playHeaders,
                         sourceName: "\(name)-MP4"
@@ -911,7 +1052,6 @@ final class YouTubeMusicService {
                     let bitrate = (fmt["averageBitrate"] as? Int) ?? (fmt["bitrate"] as? Int) ?? 128_000
                     return (streamURL, bitrate, itag)
                 }.sorted { a, b in
-                    // Prioritize itag 141 (256 kbps HQ AAC) strictly first
                     if a.itag == 141 && b.itag != 141 { return true }
                     if b.itag == 141 && a.itag != 141 { return false }
                     return a.bitrate > b.bitrate
@@ -1053,11 +1193,12 @@ final class YouTubeMusicService {
                 let title = extractTextFromRuns(basic?["title"])
                 let subtitle = extractTextFromRuns(basic?["strapline"])
                 if !title.isEmpty, let contents = shelf["contents"] {
-                    var tracks = parseTracksRecursively(from: contents)
+                    var tracks = parseTracksRecursively(from: contents, songsOnly: true)
                     var seen = Set<String>()
                     tracks = tracks.filter { t in
                         guard !seen.contains(t.id) else { return false }
                         seen.insert(t.id)
+                        guard isPureAudioSong(t) else { return false }
                         return !filterAI || !isLikelyAICover(t)
                     }
                     if tracks.count >= 2 {
@@ -1166,41 +1307,56 @@ final class YouTubeMusicService {
         return runs.compactMap { $0["text"] as? String }.joined()
     }
 
-    private func parseTracksRecursively(from node: Any) -> [Track] {
+    private func parseTracksRecursively(from node: Any, songsOnly: Bool = false) -> [Track] {
         var out: [Track] = []
         if let dict = node as? [String: Any] {
             if let item = dict["musicResponsiveListItemRenderer"] as? [String: Any],
-               let track = parseResponsiveListItem(item) {
+               let track = parseResponsiveListItem(item, songsOnly: songsOnly) {
                 out.append(track)
             } else if let twoRow = dict["musicTwoRowItemRenderer"] as? [String: Any],
-                      let track = parseTwoRowTrack(twoRow) {
+                      let track = parseTwoRowTrack(twoRow, songsOnly: songsOnly) {
                 out.append(track)
             } else {
                 for (_, val) in dict {
-                    out.append(contentsOf: parseTracksRecursively(from: val))
+                    out.append(contentsOf: parseTracksRecursively(from: val, songsOnly: songsOnly))
                 }
             }
         } else if let arr = node as? [Any] {
             for elem in arr {
-                out.append(contentsOf: parseTracksRecursively(from: elem))
+                out.append(contentsOf: parseTracksRecursively(from: elem, songsOnly: songsOnly))
             }
         }
         return out
     }
 
-    private func parseTwoRowTrack(_ item: [String: Any]) -> Track? {
+    private func extractMusicVideoType(from watchEndpoint: [String: Any]?) -> String? {
+        guard let configs = watchEndpoint?["watchEndpointMusicSupportedConfigs"] as? [String: Any],
+              let musicConfig = configs["watchEndpointMusicConfig"] as? [String: Any],
+              let mvType = musicConfig["musicVideoType"] as? String else { return nil }
+        return mvType
+    }
+
+    private func parseTwoRowTrack(_ item: [String: Any], songsOnly: Bool = false) -> Track? {
         let nav = item["navigationEndpoint"] as? [String: Any]
         let watch = nav?["watchEndpoint"] as? [String: Any]
         guard let vid = watch?["videoId"] as? String, vid.count == 11 else { return nil }
+        if songsOnly, let mvType = extractMusicVideoType(from: watch),
+           mvType != "MUSIC_VIDEO_TYPE_ATV" {
+            return nil
+        }
         let title = extractTextFromRuns(item["title"])
         guard !title.isEmpty else { return nil }
         let subtitle = extractTextFromRuns(item["subtitle"])
+        let subLower = subtitle.lowercased()
+        if songsOnly && (subLower.contains("views") || subLower.contains("video") || subLower.contains("playlist") || subLower.contains("episode")) {
+            return nil
+        }
         let artist = subtitle.components(separatedBy: "•").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Unknown Artist"
         let thumbURL = extractThumbnailURL(from: item["thumbnailRenderer"])
         return Track(id: vid, title: title, artist: artist.isEmpty ? "Unknown Artist" : artist, artworkURL: thumbURL)
     }
 
-    private func parseResponsiveListItem(_ item: [String: Any]) -> Track? {
+    private func parseResponsiveListItem(_ item: [String: Any], songsOnly: Bool = false) -> Track? {
         var videoID: String?
         if let pid = item["playlistItemData"] as? [String: Any],
            let vid = pid["videoId"] as? String, vid.count == 11 {
@@ -1214,6 +1370,10 @@ final class YouTubeMusicService {
            let nav = playBtn["playNavigationEndpoint"] as? [String: Any],
            let watch = nav["watchEndpoint"] as? [String: Any],
            let vid = watch["videoId"] as? String, vid.count == 11 {
+            if songsOnly, let mvType = extractMusicVideoType(from: watch),
+               mvType != "MUSIC_VIDEO_TYPE_ATV" {
+                return nil
+            }
             videoID = vid
         }
         guard let vid = videoID else { return nil }
@@ -1236,8 +1396,12 @@ final class YouTubeMusicService {
             var nonDurationParts: [String] = []
             for run in runObjects {
                 let rawText = (run["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let lowerText = rawText.lowercased()
+                if songsOnly && (rawText == "Video" || lowerText.hasSuffix("views") || lowerText == "episode" || lowerText == "podcast") {
+                    return nil
+                }
                 if rawText.isEmpty || rawText == "•" || rawText == "Song" || rawText == "Video"
-                    || rawText.lowercased().hasSuffix("plays") || rawText.lowercased().hasSuffix("views") {
+                    || lowerText.hasSuffix("plays") || lowerText.hasSuffix("views") {
                     continue
                 }
                 if let nav = run["navigationEndpoint"] as? [String: Any],

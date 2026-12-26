@@ -135,7 +135,6 @@ enum RepeatMode: String, Codable, CaseIterable {
 
 enum SearchFilter: String, CaseIterable, Identifiable {
     case songs = "Songs"
-    case videos = "Videos"
     case all = "Top Results"
 
     var id: String { rawValue }
