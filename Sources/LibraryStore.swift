@@ -11,13 +11,21 @@ final class LibraryStore: ObservableObject {
     @Published var downloadedIDs: Set<String> = []
     @Published var downloadingIDs: Set<String> = []
 
+    // Bulk playlist download progress
+    @Published var bulkDownloadTotal: Int = 0
+    @Published var bulkDownloadCompleted: Int = 0
+
     // User preferences
-    @Published var filterAICovers: Bool = true {
-        didSet { saveState() }
-    }
-    @Published var autoplayEnabled: Bool = true {
-        didSet { saveState() }
-    }
+    @Published var filterAICovers: Bool = true { didSet { saveState() } }
+    @Published var autoplayEnabled: Bool = true { didSet { saveState() } }
+    @Published var oledBlackMode: Bool = false { didSet { saveState() } }
+    @Published var sponsorBlockEnabled: Bool = true { didSet { saveState() } }
+    @Published var preferMaxQuality: Bool = true { didSet { saveState() } }
+    @Published var crossfadeSeconds: Double = 0.0 { didSet { saveState() } }
+    @Published var eqPreset: EQPreset = .flat { didSet { saveState() } }
+    @Published var eqBandGains: [Float] = EQPreset.flat.gains { didSet { saveState() } }
+    @Published var bassBoostAmount: Double = 0.0 { didSet { saveState() } }
+    @Published var slowedReverbEnabled: Bool = false { didSet { saveState() } }
 
     private struct PersistedState: Codable {
         var savedTracks: [Track]
@@ -27,6 +35,14 @@ final class LibraryStore: ObservableObject {
         var recentSearches: [String]
         var filterAICovers: Bool
         var autoplayEnabled: Bool
+        var oledBlackMode: Bool?
+        var sponsorBlockEnabled: Bool?
+        var preferMaxQuality: Bool?
+        var crossfadeSeconds: Double?
+        var eqPreset: EQPreset?
+        var eqBandGains: [Float]?
+        var bassBoostAmount: Double?
+        var slowedReverbEnabled: Bool?
     }
 
     private var stateURL: URL {
@@ -64,11 +80,31 @@ final class LibraryStore: ObservableObject {
     }
 
     func toggleFavorite(_ track: Track) {
+        let nowLiked: Bool
         if favoriteIDs.contains(track.id) {
             favoriteIDs.remove(track.id)
+            nowLiked = false
         } else {
             favoriteIDs.insert(track.id)
             saveTrackToLibrary(track)
+            nowLiked = true
+        }
+        saveState()
+
+        // Two-Way YT Music Like Sync
+        if YouTubeAuthManager.shared.isSignedIn {
+            Task {
+                _ = await YouTubeMusicService.shared.rateTrack(videoID: track.id, liked: nowLiked)
+            }
+        }
+    }
+
+    func mergeYTLikedSongs(_ ytTracks: [Track]) {
+        for t in ytTracks {
+            favoriteIDs.insert(t.id)
+            if !savedTracks.contains(where: { $0.id == t.id }) {
+                savedTracks.append(t)
+            }
         }
         saveState()
     }
@@ -170,20 +206,55 @@ final class LibraryStore: ObservableObject {
             defer {
                 Task { @MainActor in self.downloadingIDs.remove(track.id) }
             }
-            guard let resolved = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id),
+            let maxQ = preferMaxQuality
+            guard let resolved = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ),
                   !resolved.isHLS else {
                 return
             }
-            do {
-                let (tempURL, resp) = try await URLSession.shared.download(from: resolved.url)
-                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
-                let dest = localAudioURL(for: track.id)
-                try? FileManager.default.removeItem(at: dest)
-                try FileManager.default.moveItem(at: tempURL, to: dest)
+            let dest = localAudioURL(for: track.id)
+            let ok = await YouTubeMusicService.shared.downloadToDestination(stream: resolved, dest: dest)
+            if ok {
                 await MainActor.run {
                     self.downloadedIDs.insert(track.id)
                 }
-            } catch {}
+            }
+        }
+    }
+
+    func downloadAll(_ tracks: [Track]) {
+        let pending = tracks.filter { !downloadedIDs.contains($0.id) && !downloadingIDs.contains($0.id) }
+        guard !pending.isEmpty else { return }
+        bulkDownloadTotal = pending.count
+        bulkDownloadCompleted = 0
+        for t in pending {
+            downloadingIDs.insert(t.id)
+            saveTrackToLibrary(t)
+        }
+
+        let maxQ = preferMaxQuality
+        Task {
+            for track in pending {
+                if let resolved = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ),
+                   !resolved.isHLS {
+                    let dest = localAudioURL(for: track.id)
+                    let ok = await YouTubeMusicService.shared.downloadToDestination(stream: resolved, dest: dest)
+                    await MainActor.run {
+                        self.downloadingIDs.remove(track.id)
+                        if ok { self.downloadedIDs.insert(track.id) }
+                        self.bulkDownloadCompleted += 1
+                    }
+                } else {
+                    await MainActor.run {
+                        self.downloadingIDs.remove(track.id)
+                        self.bulkDownloadCompleted += 1
+                    }
+                }
+            }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await MainActor.run {
+                self.bulkDownloadTotal = 0
+                self.bulkDownloadCompleted = 0
+            }
         }
     }
 
@@ -205,7 +276,15 @@ final class LibraryStore: ObservableObject {
             recentlyPlayed: recentlyPlayed,
             recentSearches: recentSearches,
             filterAICovers: filterAICovers,
-            autoplayEnabled: autoplayEnabled
+            autoplayEnabled: autoplayEnabled,
+            oledBlackMode: oledBlackMode,
+            sponsorBlockEnabled: sponsorBlockEnabled,
+            preferMaxQuality: preferMaxQuality,
+            crossfadeSeconds: crossfadeSeconds,
+            eqPreset: eqPreset,
+            eqBandGains: eqBandGains,
+            bassBoostAmount: bassBoostAmount,
+            slowedReverbEnabled: slowedReverbEnabled
         )
         if let data = try? JSONEncoder().encode(state) {
             try? data.write(to: stateURL, options: .atomic)
@@ -224,5 +303,15 @@ final class LibraryStore: ObservableObject {
         recentSearches = state.recentSearches
         filterAICovers = state.filterAICovers
         autoplayEnabled = state.autoplayEnabled
+        oledBlackMode = state.oledBlackMode ?? false
+        sponsorBlockEnabled = state.sponsorBlockEnabled ?? true
+        preferMaxQuality = state.preferMaxQuality ?? true
+        crossfadeSeconds = state.crossfadeSeconds ?? 0.0
+        eqPreset = state.eqPreset ?? .flat
+        if let gains = state.eqBandGains, gains.count == 10 {
+            eqBandGains = gains
+        }
+        bassBoostAmount = state.bassBoostAmount ?? 0.0
+        slowedReverbEnabled = state.slowedReverbEnabled ?? false
     }
 }

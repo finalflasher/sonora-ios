@@ -37,11 +37,13 @@ struct SearchView: View {
                             TrackRowView(track: track) {
                                 player.play(track: track, in: results)
                             }
+                            .listRowBackground(library.oledBlackMode ? Color.black : Color(red: 0.06, green: 0.06, blue: 0.09))
                         }
                     }
                     .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                     .safeAreaInset(edge: .bottom) {
-                        Color.clear.frame(height: 76)
+                        Color.clear.frame(height: 144)
                     }
                 } else if !library.recentSearches.isEmpty {
                     List {
@@ -62,8 +64,9 @@ struct SearchView: View {
                         }
                     }
                     .listStyle(.insetGrouped)
+                    .scrollContentBackground(library.oledBlackMode ? .hidden : .automatic)
                     .safeAreaInset(edge: .bottom) {
-                        Color.clear.frame(height: 76)
+                        Color.clear.frame(height: 144)
                     }
                 } else {
                     ContentUnavailableView(
@@ -73,6 +76,7 @@ struct SearchView: View {
                     )
                 }
             }
+            .background(library.oledBlackMode ? Color.black.ignoresSafeArea() : Color(red: 0.04, green: 0.04, blue: 0.06).ignoresSafeArea())
             .navigationTitle("Search")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Artists, Songs, Lyrics or YouTube URL")
             .onSubmit(of: .search) {

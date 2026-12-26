@@ -1,0 +1,247 @@
+import SwiftUI
+
+struct EqualizerSheetView: View {
+    @EnvironmentObject var player: AudioPlayerManager
+    @EnvironmentObject var library: LibraryStore
+    @Environment(\.dismiss) var dismiss
+
+    private let bandLabels = ["32", "64", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"]
+    private let accent = Color(red: 0.98, green: 0.18, blue: 0.28)
+
+    var body: some View {
+        NavigationStack {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 22) {
+                    // Presets
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("EQ Presets")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(EQPreset.allCases) { preset in
+                                    let active = library.eqPreset == preset
+                                    Button {
+                                        library.eqPreset = preset
+                                        if preset != .custom {
+                                            library.eqBandGains = preset.gains
+                                        }
+                                        player.applyDSPSettings()
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    } label: {
+                                        Text(preset.rawValue)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(active ? .black : .white)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 8)
+                                            .background(active ? Color.white : Color.white.opacity(0.12), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    // 10-Band EQ Graphic Sliders
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("10-Band Equalizer")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                            Spacer()
+                            Button("Reset") {
+                                library.eqPreset = .flat
+                                library.eqBandGains = EQPreset.flat.gains
+                                library.bassBoostAmount = 0
+                                player.applyDSPSettings()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(accent)
+                        }
+
+                        HStack(spacing: 6) {
+                            ForEach(0..<10, id: \.self) { idx in
+                                VStack(spacing: 6) {
+                                    Text(String(format: "%+.0f", library.eqBandGains[idx]))
+                                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.75))
+
+                                    VerticalEQSlider(
+                                        value: Binding(
+                                            get: { Double(library.eqBandGains[idx]) },
+                                            set: { newVal in
+                                                library.eqBandGains[idx] = Float(newVal)
+                                                library.eqPreset = .custom
+                                                player.applyDSPSettings()
+                                            }
+                                        ),
+                                        range: -12...12,
+                                        accent: accent
+                                    )
+                                    .frame(height: 140)
+
+                                    Text(bandLabels[idx])
+                                        .font(.system(size: 9, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 8)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    }
+
+                    // Bass Boost & Slowed + Reverb
+                    VStack(spacing: 14) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Label("Bass Boost", systemImage: "speaker.wave.3.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Text("+\(String(format: "%.1f", library.bassBoostAmount)) dB")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(accent)
+                            }
+                            Slider(value: $library.bassBoostAmount, in: 0...8, step: 0.5)
+                                .tint(accent)
+                                .onChange(of: library.bassBoostAmount) { _, _ in
+                                    player.applyDSPSettings()
+                                }
+                        }
+
+                        Divider().overlay(.white.opacity(0.1))
+
+                        Toggle(isOn: $library.slowedReverbEnabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Label("Slowed + Reverb", systemImage: "sparkles")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("0.85x dreamy pitch & concert hall reverb")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(accent)
+                        .onChange(of: library.slowedReverbEnabled) { _, _ in
+                            player.applyDSPSettings()
+                        }
+
+                        Divider().overlay(.white.opacity(0.1))
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Label("Crossfade", systemImage: "waveform.path.ecg")
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Text(library.crossfadeSeconds == 0 ? "Off (Gapless)" : "\(Int(library.crossfadeSeconds))s")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(accent)
+                            }
+                            Slider(value: $library.crossfadeSeconds, in: 0...10, step: 1)
+                                .tint(accent)
+                        }
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+                    // Sleep Timer
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Label("Sleep Timer", systemImage: "moon.zzz.fill")
+                                .font(.headline)
+                            Spacer()
+                            if player.sleepTimerOption != .off {
+                                Text(sleepBadgeText)
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(accent)
+                            }
+                        }
+
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 95), spacing: 8)], spacing: 8) {
+                            ForEach(SleepTimerOption.allCases) { opt in
+                                let active = player.sleepTimerOption == opt
+                                Button {
+                                    player.setSleepTimer(opt)
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                } label: {
+                                    Text(opt.rawValue)
+                                        .font(.caption.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .background(active ? Color.white : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .foregroundStyle(active ? .black : .white)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+                .padding(18)
+            }
+            .background(library.oledBlackMode ? Color.black : Color(red: 0.06, green: 0.06, blue: 0.09))
+            .navigationTitle("Audio Engine & EQ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var sleepBadgeText: String {
+        if player.sleepTimerOption == .endOfTrack { return "End of Track" }
+        let s = Int(player.sleepRemainingSeconds)
+        return String(format: "%d:%02d left", s / 60, s % 60)
+    }
+}
+
+private struct VerticalEQSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let accent: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let h = geo.size.height
+            let norm = (value - range.lowerBound) / (range.upperBound - range.lowerBound)
+            let yPos = h * (1.0 - CGFloat(norm))
+
+            ZStack(alignment: .top) {
+                Capsule()
+                    .fill(.white.opacity(0.14))
+                    .frame(width: 5)
+
+                // Center zero tick
+                Rectangle()
+                    .fill(.white.opacity(0.35))
+                    .frame(width: 12, height: 1)
+                    .offset(y: h * 0.5)
+
+                Capsule()
+                    .fill(accent)
+                    .frame(width: 5, height: max(4, h - yPos))
+                    .offset(y: yPos)
+
+                Circle()
+                    .fill(.white)
+                    .frame(width: 14, height: 14)
+                    .shadow(color: accent.opacity(0.6), radius: 4)
+                    .offset(y: max(0, min(h - 14, yPos - 7)))
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        let ratio = 1.0 - Double(max(0, min(h, drag.location.y)) / h)
+                        let raw = range.lowerBound + ratio * (range.upperBound - range.lowerBound)
+                        value = (raw * 2).rounded() / 2.0
+                    }
+            )
+        }
+    }
+}

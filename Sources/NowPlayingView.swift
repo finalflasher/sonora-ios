@@ -17,18 +17,43 @@ struct NowPlayingView: View {
     @State private var isDraggingSlider: Bool = false
     @State private var dragTime: TimeInterval = 0
     @State private var showPlaylistPicker: Bool = false
+    @State private var showEQSheet: Bool = false
+    @State private var showLyricShare: Bool = false
     @State private var showLogs: Bool = false
+    @State private var showArtistSheet: Bool = false
+    @State private var showAlbumSheet: Bool = false
 
+    private let accent = Color(red: 0.98, green: 0.18, blue: 0.28)
     private var track: Track? { player.currentTrack }
 
     var body: some View {
         VStack(spacing: 0) {
-            // Drag handle pill
-            Capsule()
-                .fill(.white.opacity(0.32))
-                .frame(width: 40, height: 5)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
+            // Top Drag Handle + Audio/Video 1-Tap Toggle
+            VStack(spacing: 10) {
+                Capsule()
+                    .fill(.white.opacity(0.32))
+                    .frame(width: 40, height: 5)
+                    .padding(.top, 10)
+
+                if mode == .artwork {
+                    HStack {
+                        Spacer()
+                        HStack(spacing: 2) {
+                            modePillButton(title: "Audio", icon: "waveform", active: !player.isVideoMode) {
+                                player.setVideoMode(false)
+                            }
+                            modePillButton(title: "Video", icon: "play.rectangle.fill", active: player.isVideoMode) {
+                                player.setVideoMode(true)
+                            }
+                        }
+                        .padding(3)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.7))
+                        Spacer()
+                    }
+                }
+            }
+            .padding(.bottom, 6)
 
             if let track {
                 switch mode {
@@ -36,27 +61,24 @@ struct NowPlayingView: View {
                     artworkSection(track: track)
                 case .lyrics:
                     compactHeader(track: track)
-                    lyricsSection
+                    lyricsSection(track: track)
                 case .queue:
                     compactHeader(track: track)
                     queueSection
                 }
 
-                // Bottom Apple Music mode bar (Lyrics • AirPlay • Queue)
-                HStack {
-                    Button {
+                // Bottom Liquid Glass Mode Dock (Lyrics • EQ • AirPlay • Queue)
+                HStack(spacing: 0) {
+                    dockButton(icon: "quote.bubble", active: mode == .lyrics) {
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
                             mode = (mode == .lyrics) ? .artwork : .lyrics
                         }
-                    } label: {
-                        Image(systemName: "quote.bubble")
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(mode == .lyrics ? .black : .white.opacity(0.78))
-                            .padding(10)
-                            .background(
-                                mode == .lyrics ? Color.white : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
+                    }
+
+                    Spacer()
+
+                    dockButton(icon: "slider.vertical.3", active: library.eqPreset != .flat || library.slowedReverbEnabled || library.bassBoostAmount > 0) {
+                        showEQSheet = true
                     }
 
                     Spacer()
@@ -66,29 +88,29 @@ struct NowPlayingView: View {
 
                     Spacer()
 
-                    Button {
+                    dockButton(icon: "list.bullet", active: mode == .queue) {
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
                             mode = (mode == .queue) ? .artwork : .queue
                         }
-                    } label: {
-                        Image(systemName: "list.bullet")
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(mode == .queue ? .black : .white.opacity(0.78))
-                            .padding(10)
-                            .background(
-                                mode == .queue ? Color.white : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
                     }
                 }
-                .padding(.horizontal, 42)
-                .padding(.top, 8)
-                .padding(.bottom, 22)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial.opacity(0.75), in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.12), lineWidth: 0.7))
+                .padding(.horizontal, 26)
+                .padding(.top, 6)
+                .padding(.bottom, 18)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            DynamicArtworkBackdrop(artworkURL: track?.highResArtworkURL)
+            BreathingMeshBackdrop(
+                artworkURL: track?.highResArtworkURL,
+                colors: player.dominantColors,
+                bassLevel: player.bassLevel,
+                oledBlack: library.oledBlackMode
+            )
         }
         .sheet(isPresented: $showPlaylistPicker) {
             if let track {
@@ -97,24 +119,147 @@ struct NowPlayingView: View {
                     .presentationDetents([.medium])
             }
         }
+        .sheet(isPresented: $showEQSheet) {
+            EqualizerSheetView()
+                .environmentObject(player)
+                .environmentObject(library)
+                .presentationDetents([.large])
+        }
+        .sheet(isPresented: $showLyricShare) {
+            if let track {
+                let rawLines: [String] = !player.syncedLyrics.isEmpty
+                    ? player.syncedLyrics.map(\.text)
+                    : (player.plainLyrics?.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? [])
+                LyricCardShareView(track: track, lines: rawLines, palette: player.dominantColors)
+            }
+        }
+        .sheet(isPresented: $showArtistSheet) {
+            if let track {
+                NavigationStack {
+                    ArtistDetailView(artistName: track.artist, browseID: track.artistBrowseID)
+                        .environmentObject(player)
+                        .environmentObject(library)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { showArtistSheet = false }
+                            }
+                        }
+                }
+            }
+        }
+        .sheet(isPresented: $showAlbumSheet) {
+            if let track {
+                let albumItem = YTCollectionItem(
+                    id: track.albumBrowseID ?? "",
+                    title: track.album.isEmpty ? track.title : track.album,
+                    subtitle: track.artist,
+                    artworkURL: track.artworkURL,
+                    isAlbum: true
+                )
+                NavigationStack {
+                    YTCollectionDetailView(item: albumItem)
+                        .environmentObject(player)
+                        .environmentObject(library)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { showAlbumSheet = false }
+                            }
+                        }
+                }
+            }
+        }
         .sheet(isPresented: $showLogs) {
             LogsView()
         }
     }
 
+    private func modePillButton(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(active ? .black : .white.opacity(0.75))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(active ? Color.white : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func dockButton(icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(active ? .black : .white.opacity(0.82))
+                .frame(width: 40, height: 36)
+                .background(active ? Color.white : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     @ViewBuilder
     private func artworkSection(track: Track) -> some View {
-        Spacer(minLength: 8)
+        Spacer(minLength: 4)
 
-        ArtworkImageView(url: track.highResArtworkURL, cornerRadius: 16)
-            .aspectRatio(1, contentMode: .fit)
-            .frame(maxWidth: 330, maxHeight: 330)
-            .padding(.horizontal, player.isPlaying ? 24 : 44)
-            .shadow(color: .black.opacity(player.isPlaying ? 0.52 : 0.30), radius: player.isPlaying ? 26 : 12, y: player.isPlaying ? 14 : 6)
-            .animation(.spring(response: 0.42, dampingFraction: 0.72), value: player.isPlaying)
+        if player.isVideoMode {
+            ZStack {
+                if let vp = player.videoPlayer {
+                    VideoPlayer(player: vp)
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(.white.opacity(0.18), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.55), radius: 22, y: 10)
+                } else {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(.black.opacity(0.45))
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                        .overlay {
+                            VStack(spacing: 10) {
+                                ProgressView().tint(.white)
+                                Text("Loading Music Video...")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
+                        }
+                }
+            }
+            .padding(.horizontal, 20)
+        } else {
+            BeatReactiveArtworkView(
+                url: track.highResArtworkURL,
+                isPlaying: player.isPlaying,
+                bassLevel: player.bassLevel,
+                spectrumBars: player.spectrumBars,
+                accentColor: player.dominantColors.first ?? accent,
+                secondaryColor: player.dominantColors.count > 1 ? player.dominantColors[1] : .purple
+            )
+            .frame(maxWidth: 320)
+            .padding(.horizontal, 28)
+        }
 
-        Spacer(minLength: 14)
+        Spacer(minLength: 10)
 
+        // SponsorBlock Toast Notice
+        if let notice = player.sponsorSkipNotice {
+            Label(notice, systemImage: "forward.end.alt.fill")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.bottom, 6)
+                .transition(.opacity.combined(with: .scale))
+        }
+
+        // Track Title + Tappable Artist + Two-Way Synced Favorite + Menu
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.title)
@@ -122,25 +267,59 @@ struct NowPlayingView: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
 
-                Text(track.artist)
-                    .font(.body)
-                    .foregroundStyle(.white.opacity(0.72))
-                    .lineLimit(1)
+                Button {
+                    showArtistSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(track.artist)
+                            .font(.body)
+                            .foregroundStyle(.white.opacity(0.76))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.48))
+                    }
+                }
+                .buttonStyle(.plain)
             }
 
             Spacer(minLength: 8)
 
             Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 library.toggleFavorite(track)
             } label: {
-                Image(systemName: library.isFavorite(track.id) ? "star.fill" : "star")
+                Image(systemName: library.isFavorite(track.id) ? "heart.fill" : "heart")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.16), in: Circle())
+                    .foregroundStyle(library.isFavorite(track.id) ? accent : .white)
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
             }
+            .buttonStyle(.plain)
 
             Menu {
+                Button {
+                    showArtistSheet = true
+                } label: {
+                    Label("Go to Artist", systemImage: "music.mic")
+                }
+
+                if !track.album.isEmpty || track.albumBrowseID != nil {
+                    Button {
+                        showAlbumSheet = true
+                    } label: {
+                        Label("Go to Album", systemImage: "square.stack")
+                    }
+                }
+
+                Button {
+                    showEQSheet = true
+                } label: {
+                    Label("Audio Engine, EQ & Sleep Timer", systemImage: "slider.vertical.3")
+                }
+
+                Divider()
+
                 Button {
                     showPlaylistPicker = true
                 } label: {
@@ -172,8 +351,8 @@ struct NowPlayingView: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.16), in: Circle())
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
             }
         }
         .padding(.horizontal, 26)
@@ -199,108 +378,123 @@ struct NowPlayingView: View {
                         .background(.white.opacity(0.18), in: Capsule())
                 }
             }
-            .padding(.top, 8)
+            .padding(.top, 6)
         }
 
-        VStack(spacing: 6) {
+        // Custom Haptic Expanding Scrub Bar with SponsorBlock Markers
+        VStack(spacing: 8) {
             let maxDur = max(player.duration, 1)
-            Slider(
-                value: Binding(
-                    get: { isDraggingSlider ? dragTime : player.currentTime },
-                    set: { newVal in
-                        isDraggingSlider = true
-                        dragTime = newVal
-                    }
-                ),
-                in: 0...maxDur,
-                onEditingChanged: { editing in
-                    if !editing {
-                        player.seek(to: dragTime)
-                        isDraggingSlider = false
-                    }
+            HapticScrubBar(
+                currentTime: isDraggingSlider ? dragTime : player.currentTime,
+                duration: maxDur,
+                segments: player.sponsorSegments,
+                accent: player.dominantColors.first ?? .white,
+                isDragging: $isDraggingSlider,
+                onChanged: { newT in
+                    dragTime = newT
+                },
+                onEnded: { finalT in
+                    player.seek(to: finalT)
                 }
             )
-            .tint(.white)
+            .frame(height: 22)
 
             HStack {
                 Text(formatTime(isDraggingSlider ? dragTime : player.currentTime))
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(.white.opacity(0.68))
 
                 Spacer()
 
-                Text(player.qualityBadge)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.82))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(.white.opacity(0.14), in: Capsule())
+                HStack(spacing: 6) {
+                    Text(player.qualityBadge)
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(.ultraThinMaterial, in: Capsule())
+
+                    if player.sleepTimerOption != .off {
+                        Image(systemName: "moon.zzz.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(accent)
+                            .padding(4)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                }
 
                 Spacer()
 
                 let remaining = max(0, maxDur - (isDraggingSlider ? dragTime : player.currentTime))
                 Text("-\(formatTime(remaining))")
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(.white.opacity(0.68))
             }
         }
         .padding(.horizontal, 26)
-        .padding(.top, 16)
+        .padding(.top, 14)
 
-        HStack(spacing: 48) {
+        // Transport Controls
+        HStack(spacing: 46) {
             Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 player.previousTrack()
             } label: {
                 Image(systemName: "backward.fill")
-                    .font(.system(size: 30, weight: .semibold))
+                    .font(.system(size: 28, weight: .semibold))
                     .foregroundStyle(.white)
             }
 
             Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 player.togglePlayPause()
             } label: {
                 if player.isLoadingStream {
                     ProgressView()
                         .tint(.white)
                         .scaleEffect(1.3)
-                        .frame(width: 54, height: 54)
+                        .frame(width: 66, height: 66)
+                        .background(.ultraThinMaterial, in: Circle())
                 } else {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 44, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 54, height: 54)
+                        .font(.system(size: 32, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: 66, height: 66)
+                        .background(Color.white, in: Circle())
+                        .shadow(color: .white.opacity(0.25), radius: 14, y: 4)
                 }
             }
 
             Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 player.nextTrack()
             } label: {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 30, weight: .semibold))
+                    .font(.system(size: 28, weight: .semibold))
                     .foregroundStyle(.white)
             }
         }
-        .padding(.top, 20)
+        .padding(.top, 18)
 
         HStack(spacing: 12) {
             Image(systemName: "speaker.fill")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.6))
             SystemVolumeSlider()
-                .frame(height: 28)
+                .frame(height: 26)
             Image(systemName: "speaker.wave.3.fill")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.6))
         }
         .padding(.horizontal, 26)
-        .padding(.top, 18)
-        .padding(.bottom, 8)
+        .padding(.top, 14)
+        .padding(.bottom, 6)
     }
 
     private func compactHeader(track: Track) -> some View {
         HStack(spacing: 12) {
-            ArtworkImageView(url: track.highResArtworkURL, cornerRadius: 8)
-                .frame(width: 52, height: 52)
+            ArtworkImageView(url: track.highResArtworkURL, cornerRadius: 10)
+                .frame(width: 50, height: 50)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title)
@@ -309,27 +503,39 @@ struct NowPlayingView: View {
                     .lineLimit(1)
                 Text(track.artist)
                     .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(.white.opacity(0.72))
                     .lineLimit(1)
             }
 
             Spacer()
 
+            if mode == .lyrics && (!player.syncedLyrics.isEmpty || !(player.plainLyrics ?? "").isEmpty) {
+                Button {
+                    showLyricShare = true
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+            }
+
             Button {
                 player.togglePlayPause()
             } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.title3)
+                    .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
                     .frame(width: 36, height: 36)
-                    .background(.white.opacity(0.16), in: Circle())
+                    .background(.ultraThinMaterial, in: Circle())
             }
         }
         .padding(.horizontal, 22)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
     }
 
-    private var lyricsSection: some View {
+    private func lyricsSection(track: Track) -> some View {
         Group {
             if player.isLoadingLyrics {
                 Spacer()
@@ -344,12 +550,13 @@ struct NowPlayingView: View {
                             ForEach(Array(player.syncedLyrics.enumerated()), id: \.element.id) { idx, line in
                                 let isActive = idx == activeIdx
                                 Text(line.text)
-                                    .font(.system(size: isActive ? 27 : 23, weight: .bold))
-                                    .foregroundStyle(isActive ? .white : .white.opacity(0.36))
-                                    .scaleEffect(isActive ? 1.02 : 1.0, anchor: .leading)
+                                    .font(.system(size: isActive ? 28 : 23, weight: .bold, design: .rounded))
+                                    .foregroundStyle(isActive ? .white : .white.opacity(0.35))
+                                    .scaleEffect(isActive ? 1.03 : 1.0, anchor: .leading)
                                     .animation(.easeOut(duration: 0.25), value: isActive)
                                     .id(line.id)
                                     .onTapGesture {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                         player.seek(to: line.time)
                                     }
                             }
@@ -395,15 +602,15 @@ struct NowPlayingView: View {
 
     private var queueSection: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button {
                     player.isShuffleEnabled.toggle()
                 } label: {
                     Label("Shuffle", systemImage: "shuffle")
                         .font(.caption.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(player.isShuffleEnabled ? Color.white : Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
+                        .padding(.vertical, 9)
+                        .background(player.isShuffleEnabled ? Color.white : Color.white.opacity(0.14), in: Capsule())
                         .foregroundStyle(player.isShuffleEnabled ? .black : .white)
                 }
 
@@ -415,8 +622,8 @@ struct NowPlayingView: View {
                     Label(label, systemImage: icon)
                         .font(.caption.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(player.repeatMode != .off ? Color.white : Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
+                        .padding(.vertical, 9)
+                        .background(player.repeatMode != .off ? Color.white : Color.white.opacity(0.14), in: Capsule())
                         .foregroundStyle(player.repeatMode != .off ? .black : .white)
                 }
 
@@ -426,8 +633,8 @@ struct NowPlayingView: View {
                     Label("Autoplay", systemImage: "infinity")
                         .font(.caption.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(library.autoplayEnabled ? Color.white : Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
+                        .padding(.vertical, 9)
+                        .background(library.autoplayEnabled ? Color.white : Color.white.opacity(0.14), in: Capsule())
                         .foregroundStyle(library.autoplayEnabled ? .black : .white)
                 }
             }
@@ -436,12 +643,12 @@ struct NowPlayingView: View {
             List {
                 ForEach(Array(player.queue.enumerated()), id: \.element.id) { idx, item in
                     HStack(spacing: 12) {
-                        ArtworkImageView(url: item.highResArtworkURL, cornerRadius: 6)
+                        ArtworkImageView(url: item.highResArtworkURL, cornerRadius: 8)
                             .frame(width: 44, height: 44)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title)
                                 .font(.subheadline.weight(idx == player.currentIndex ? .bold : .regular))
-                                .foregroundStyle(idx == player.currentIndex ? Color(red: 0.98, green: 0.18, blue: 0.28) : .white)
+                                .foregroundStyle(idx == player.currentIndex ? accent : .white)
                                 .lineLimit(1)
                             Text(item.artist)
                                 .font(.caption)
@@ -451,7 +658,7 @@ struct NowPlayingView: View {
                         Spacer()
                         if idx == player.currentIndex {
                             Image(systemName: "waveform")
-                                .foregroundStyle(Color(red: 0.98, green: 0.18, blue: 0.28))
+                                .foregroundStyle(accent)
                         }
                     }
                     .listRowBackground(Color.clear)
@@ -476,11 +683,77 @@ struct NowPlayingView: View {
     }
 }
 
+struct HapticScrubBar: View {
+    let currentTime: TimeInterval
+    let duration: TimeInterval
+    let segments: [SponsorSegment]
+    let accent: Color
+    @Binding var isDragging: Bool
+    let onChanged: (TimeInterval) -> Void
+    let onEnded: (TimeInterval) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(geo.size.width, 1)
+            let progress = min(1.0, max(0.0, currentTime / max(duration, 1)))
+            let barHeight: CGFloat = isDragging ? 11 : 5
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(.white.opacity(0.22))
+                    .frame(height: barHeight)
+
+                // SponsorBlock markers
+                ForEach(segments) { seg in
+                    let sx = CGFloat(min(1.0, max(0.0, seg.start / max(duration, 1)))) * width
+                    let ex = CGFloat(min(1.0, max(0.0, seg.end / max(duration, 1)))) * width
+                    Capsule()
+                        .fill(Color.yellow.opacity(0.65))
+                        .frame(width: max(4, ex - sx), height: barHeight)
+                        .offset(x: sx)
+                }
+
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [.white, accent.opacity(0.95)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: max(barHeight, CGFloat(progress) * width), height: barHeight)
+                    .shadow(color: isDragging ? accent.opacity(0.65) : .clear, radius: 6)
+            }
+            .frame(maxHeight: .infinity)
+            .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isDragging)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        if !isDragging {
+                            isDragging = true
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                        let ratio = Double(max(0, min(width, drag.location.x)) / width)
+                        onChanged(ratio * duration)
+                    }
+                    .onEnded { drag in
+                        let ratio = Double(max(0, min(width, drag.location.x)) / width)
+                        let finalT = ratio * duration
+                        isDragging = false
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onEnded(finalT)
+                    }
+            )
+        }
+    }
+}
+
 struct AirPlayPickerButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.activeTintColor = UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 1)
-        picker.tintColor = UIColor.white.withAlphaComponent(0.8)
+        picker.tintColor = UIColor.white.withAlphaComponent(0.85)
         picker.prioritizesVideoDevices = false
         return picker
     }
