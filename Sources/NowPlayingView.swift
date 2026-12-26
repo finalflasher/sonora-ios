@@ -1265,28 +1265,32 @@ struct VisualizerSettingsSheetView: View {
                     title: "Sensitivity",
                     valueText: String(format: "%.2fx", library.visualizerSensitivity),
                     value: $library.visualizerSensitivity,
-                    range: 0.45...2.30
+                    range: 0.45...2.30,
+                    step: 0.05
                 )
 
                 liveSliderRow(
                     title: "Smoothness",
-                    valueText: "\(Int(library.visualizerSmoothness * 100))%",
+                    valueText: "\(Int((library.visualizerSmoothness * 100).rounded()))%",
                     value: $library.visualizerSmoothness,
-                    range: 0.15...0.90
+                    range: 0.15...0.90,
+                    step: 0.01
                 )
 
                 liveSliderRow(
                     title: "Height",
-                    valueText: "\(Int(library.visualizerHeightFraction * 100))%",
+                    valueText: "\(Int((library.visualizerHeightFraction * 100).rounded()))%",
                     value: $library.visualizerHeightFraction,
-                    range: 0.24...0.85
+                    range: 0.24...0.85,
+                    step: 0.01
                 )
 
                 liveSliderRow(
                     title: "Opacity",
-                    valueText: "\(Int(library.visualizerOpacity * 100))%",
+                    valueText: "\(Int((library.visualizerOpacity * 100).rounded()))%",
                     value: $library.visualizerOpacity,
-                    range: 0.25...1.00
+                    range: 0.25...1.00,
+                    step: 0.01
                 )
 
                 HStack(spacing: 12) {
@@ -1303,11 +1307,12 @@ struct VisualizerSettingsSheetView: View {
                         in: 20...56,
                         step: 2
                     )
-                    .tint(secondary)
+                    .tint(accent)
+                    .controlSize(.small)
 
                     Text("\(library.visualizerBarCount)")
                         .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(secondary)
+                        .foregroundStyle(accent)
                         .frame(width: 46, alignment: .trailing)
                 }
             }
@@ -1328,7 +1333,8 @@ struct VisualizerSettingsSheetView: View {
         title: String,
         valueText: String,
         value: Binding<Double>,
-        range: ClosedRange<Double>
+        range: ClosedRange<Double>,
+        step: Double
     ) -> some View {
         HStack(spacing: 12) {
             Text(title)
@@ -1336,8 +1342,11 @@ struct VisualizerSettingsSheetView: View {
                 .foregroundStyle(.white.opacity(0.85))
                 .frame(width: 82, alignment: .leading)
 
-            Slider(value: value, in: range)
+            // Normal Apple slider size (not the oversized thumb), with a
+            // consistent step so every row moves and reads the same way.
+            Slider(value: value, in: range, step: step)
                 .tint(accent)
+                .controlSize(.small)
 
             Text(valueText)
                 .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
