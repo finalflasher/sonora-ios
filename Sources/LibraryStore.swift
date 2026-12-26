@@ -21,11 +21,19 @@ final class LibraryStore: ObservableObject {
     @Published var autoplayEnabled: Bool = true { didSet { saveState() } }
     @Published var oledBlackMode: Bool = false { didSet { saveState() } }
     @Published var showAudioVisualizer: Bool = true { didSet { saveState() } }
-    @Published var visualizerSensitivity: Double = 1.15 { didSet { saveState() } }
-    @Published var visualizerSmoothness: Double = 0.62 { didSet { saveState() } }
-    @Published var visualizerHeightFraction: Double = 0.48 { didSet { saveState() } }
-    @Published var visualizerOpacity: Double = 0.78 { didSet { saveState() } }
-    @Published var visualizerBarCount: Int = 40 { didSet { saveState() } }
+    // Normalised Live Visualizer defaults (single source of truth for
+    // first launch, Reset, and the one-time migration below).
+    static let defaultVisualizerSensitivity: Double = 1.15
+    static let defaultVisualizerSmoothness: Double = 0.62
+    static let defaultVisualizerHeightFraction: Double = 0.48
+    static let defaultVisualizerOpacity: Double = 0.78
+    static let defaultVisualizerBarCount: Int = 40
+
+    @Published var visualizerSensitivity: Double = LibraryStore.defaultVisualizerSensitivity { didSet { saveState() } }
+    @Published var visualizerSmoothness: Double = LibraryStore.defaultVisualizerSmoothness { didSet { saveState() } }
+    @Published var visualizerHeightFraction: Double = LibraryStore.defaultVisualizerHeightFraction { didSet { saveState() } }
+    @Published var visualizerOpacity: Double = LibraryStore.defaultVisualizerOpacity { didSet { saveState() } }
+    @Published var visualizerBarCount: Int = LibraryStore.defaultVisualizerBarCount { didSet { saveState() } }
     @Published var dynamicIslandEnabled: Bool = true { didSet { saveState() } }
     @Published var scrubHapticsEnabled: Bool = true { didSet { saveState() } }
     @Published var sponsorBlockEnabled: Bool = true { didSet { saveState() } }
@@ -72,6 +80,7 @@ final class LibraryStore: ObservableObject {
         var visualizerHeightFraction: Double?
         var visualizerOpacity: Double?
         var visualizerBarCount: Int?
+        var visualizerDefaultsVersion: Int?
     }
 
     private var stateURL: URL {
@@ -119,11 +128,11 @@ final class LibraryStore: ObservableObject {
     }
 
     func resetVisualizerDefaults() {
-        visualizerSensitivity = 1.15
-        visualizerSmoothness = 0.62
-        visualizerHeightFraction = 0.48
-        visualizerOpacity = 0.78
-        visualizerBarCount = 40
+        visualizerSensitivity = Self.defaultVisualizerSensitivity
+        visualizerSmoothness = Self.defaultVisualizerSmoothness
+        visualizerHeightFraction = Self.defaultVisualizerHeightFraction
+        visualizerOpacity = Self.defaultVisualizerOpacity
+        visualizerBarCount = Self.defaultVisualizerBarCount
     }
 
     func isSaved(_ trackID: String) -> Bool {
@@ -453,7 +462,8 @@ final class LibraryStore: ObservableObject {
             visualizerSmoothness: visualizerSmoothness,
             visualizerHeightFraction: visualizerHeightFraction,
             visualizerOpacity: visualizerOpacity,
-            visualizerBarCount: visualizerBarCount
+            visualizerBarCount: visualizerBarCount,
+            visualizerDefaultsVersion: 1
         )
         if let data = try? JSONEncoder().encode(state) {
             try? data.write(to: stateURL, options: .atomic)
@@ -491,10 +501,23 @@ final class LibraryStore: ObservableObject {
         reverbAmount = state.reverbAmount ?? 32.0
         allowYouTubeVideosAsAudio = state.allowYouTubeVideosAsAudio ?? true
         dislikedIDs = Set(state.dislikedIDs ?? [])
-        visualizerSensitivity = state.visualizerSensitivity ?? 1.15
-        visualizerSmoothness = state.visualizerSmoothness ?? 0.62
-        visualizerHeightFraction = state.visualizerHeightFraction ?? 0.48
-        visualizerOpacity = state.visualizerOpacity ?? 0.78
-        visualizerBarCount = state.visualizerBarCount ?? 40
+        // Normalise every stored value into its slider range/step so old
+        // or extreme values can never leave a slider pinned or off-grid.
+        visualizerSensitivity = min(2.30, max(0.45, ((state.visualizerSensitivity ?? Self.defaultVisualizerSensitivity) / 0.05).rounded() * 0.05))
+        visualizerOpacity = min(1.00, max(0.25, ((state.visualizerOpacity ?? Self.defaultVisualizerOpacity) * 100).rounded() / 100))
+        let storedBars = state.visualizerBarCount ?? Self.defaultVisualizerBarCount
+        visualizerBarCount = min(56, max(20, (storedBars / 2) * 2))
+
+        if (state.visualizerDefaultsVersion ?? 0) < 1 {
+            // One-time migration (v3.0.1): Smoothness and Height return to
+            // their balanced defaults instead of staying at stored extremes.
+            // Sensitivity, Opacity and Bars keep the user's values.
+            visualizerSmoothness = Self.defaultVisualizerSmoothness
+            visualizerHeightFraction = Self.defaultVisualizerHeightFraction
+            saveState()
+        } else {
+            visualizerSmoothness = min(0.90, max(0.15, ((state.visualizerSmoothness ?? Self.defaultVisualizerSmoothness) * 100).rounded() / 100))
+            visualizerHeightFraction = min(0.85, max(0.24, ((state.visualizerHeightFraction ?? Self.defaultVisualizerHeightFraction) * 100).rounded() / 100))
+        }
     }
 }
