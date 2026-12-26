@@ -12,8 +12,8 @@ final class VisualizerModel: ObservableObject {
     @Published var isRealFFTActive: Bool = false
 
     // Live real-time tunable physics (synced from LibraryStore sliders)
-    var sensitivity: Double = 1.15
-    var smoothness: Double = 0.62
+    var sensitivity: Double = 1.00
+    var smoothness: Double = 0.90
 
     private var frameQueue: [[CGFloat]] = []
     private var currentTarget: [CGFloat] = Array(repeating: 0.04, count: 40)
@@ -57,7 +57,7 @@ final class VisualizerModel: ObservableObject {
                 frameQueue.removeFirst()
             }
             let nextSlice = frameQueue.removeFirst()
-            let gain = CGFloat(min(2.4, max(0.4, sensitivity)))
+            let gain = CGFloat(min(1.90, max(0.10, sensitivity)))
             let n = min(currentTarget.count, nextSlice.count)
             for i in 0..<n {
                 currentTarget[i] = min(1.0, max(0.04, nextSlice[i] * gain))
@@ -70,7 +70,7 @@ final class VisualizerModel: ObservableObject {
 
         var updated = bars
         var anyMoving = false
-        let s = CGFloat(min(0.92, max(0.10, smoothness)))
+        let s = CGFloat(min(1.27, max(0.53, smoothness)))
         let riseRate: CGFloat = 0.56 - s * 0.36   // 0.52 (energetic) -> 0.23 (ultra-smooth)
         let fallRate: CGFloat = 0.28 - s * 0.20   // 0.26 (snappy)    -> 0.096 (silky damped)
         for i in 0..<updated.count {
