@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct LibraryView: View {
     @EnvironmentObject var player: AudioPlayerManager
@@ -116,7 +117,7 @@ struct LibraryView: View {
                         } label: {
                             HStack {
                                 Image(systemName: "music.note.list")
-                                    .foregroundStyle(accent)
+                                    .foregroundStyle(player.accentColor)
                                 VStack(alignment: .leading) {
                                     Text(pl.name)
                                     Text("\(pl.trackIDs.count) songs")
@@ -155,8 +156,9 @@ struct LibraryView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(library.oledBlackMode ? .hidden : .automatic)
-            .background((library.oledBlackMode ? Color.black : Color.clear).ignoresSafeArea())
+            .scrollContentBackground(.hidden)
+            .background((library.oledBlackMode ? Color.black : Color(red: 0.035, green: 0.035, blue: 0.045)).ignoresSafeArea())
+            .overlay(ProgressiveTopBlurOverlay())
             .safeAreaInset(edge: .bottom) {
                 Color.clear.frame(height: 144)
             }
@@ -249,7 +251,7 @@ struct TrackCollectionDetailView: View {
                                 } label: {
                                     Image(systemName: "arrow.down.circle.fill")
                                         .font(.title2)
-                                        .foregroundStyle(accent)
+                                        .foregroundStyle(player.accentColor)
                                         .frame(width: 44, height: 44)
                                         .background(Color(white: 0.16), in: Circle())
                                 }
@@ -259,7 +261,7 @@ struct TrackCollectionDetailView: View {
                             if library.bulkDownloadTotal > 0 {
                                 HStack(spacing: 8) {
                                     ProgressView()
-                                        .tint(accent)
+                                        .tint(player.accentColor)
                                         .scaleEffect(0.8)
                                     Text("Downloading \(library.bulkDownloadCompleted)/\(library.bulkDownloadTotal) offline...")
                                         .font(.caption.weight(.semibold))
@@ -280,8 +282,8 @@ struct TrackCollectionDetailView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .scrollContentBackground(library.oledBlackMode ? .hidden : .automatic)
-                .background((library.oledBlackMode ? Color.black : Color.clear).ignoresSafeArea())
+                .scrollContentBackground(.hidden)
+                .background((library.oledBlackMode ? Color.black : Color(red: 0.035, green: 0.035, blue: 0.045)).ignoresSafeArea())
                 .safeAreaInset(edge: .bottom) {
                     Color.clear.frame(height: 144)
                 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @EnvironmentObject var player: AudioPlayerManager
@@ -24,7 +25,7 @@ struct ContentView: View {
                     .allowsHitTesting(selectedTab == 2)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(library.oledBlackMode ? Color.black.ignoresSafeArea() : Color(red: 0.04, green: 0.04, blue: 0.06).ignoresSafeArea())
+            .background((library.oledBlackMode ? Color.black : Color(red: 0.035, green: 0.035, blue: 0.045)).ignoresSafeArea())
 
             // Floating Liquid Glass Stack: Swipeable MiniPlayer + 3-Tab Pill Bar
             VStack(spacing: 10) {
@@ -37,7 +38,7 @@ struct ContentView: View {
                 }
 
                 FloatingLiquidTabBar(selectedTab: $selectedTab, namespace: tabPillNS)
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, 38)
             }
             .padding(.bottom, 6)
         }
@@ -51,8 +52,13 @@ struct ContentView: View {
 }
 
 struct FloatingLiquidTabBar: View {
+    @EnvironmentObject var player: AudioPlayerManager
     @Binding var selectedTab: Int
     var namespace: Namespace.ID
+
+    @State private var isDragging: Bool = false
+    @State private var dragX: CGFloat = 0
+    @State private var hoveredTab: Int = 0
 
     private let items: [(tag: Int, title: String, icon: String)] = [
         (0, "Home", "house.fill"),
@@ -61,54 +67,118 @@ struct FloatingLiquidTabBar: View {
     ]
 
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach(items, id: \.tag) { item in
-                let isSelected = selectedTab == item.tag
-                Button {
-                    if selectedTab != item.tag {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
-                            selectedTab = item.tag
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 16, weight: .semibold))
-                        if isSelected {
+        GeometryReader { geo in
+            let inset: CGFloat = 5
+            let innerWidth = max(1, geo.size.width - inset * 2)
+            let slotWidth = innerWidth / CGFloat(items.count)
+            let activeIndex = isDragging ? hoveredTab : selectedTab
+            let targetX = CGFloat(selectedTab) * slotWidth
+            let lensX = isDragging ? min(max(0, dragX - slotWidth * 0.5), innerWidth - slotWidth) : targetX
+
+            ZStack(alignment: .leading) {
+                // Liquid Glass sliding lens bubble (stretches subtly while swiping at 120fps)
+                Capsule()
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        player.accentColor.opacity(isDragging ? 0.24 : 0.16),
+                                        .white.opacity(isDragging ? 0.14 : 0.08)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    )
+                    .overlay(
+                        Capsule()
+                            .stroke(
+                                LinearGradient(
+                                    colors: [
+                                        .white.opacity(isDragging ? 0.48 : 0.30),
+                                        .white.opacity(0.06)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.9
+                            )
+                    )
+                    .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+                    .frame(width: slotWidth, height: geo.size.height - inset * 2)
+                    .scaleEffect(x: isDragging ? 1.06 : 1.0, y: isDragging ? 1.08 : 1.0)
+                    .offset(x: inset + lensX)
+                    .animation(
+                        isDragging
+                            ? .interactiveSpring(response: 0.14, dampingFraction: 0.86)
+                            : .spring(response: 0.34, dampingFraction: 0.78),
+                        value: lensX
+                    )
+                    .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isDragging)
+
+                HStack(spacing: 0) {
+                    ForEach(items, id: \.tag) { item in
+                        let isSelected = activeIndex == item.tag
+                        VStack(spacing: 2) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 16, weight: isSelected ? .semibold : .medium))
                             Text(item.title)
-                                .font(.caption.weight(.bold))
+                                .font(.system(size: 10, weight: isSelected ? .semibold : .medium, design: .rounded))
                         }
-                    }
-                    .foregroundStyle(isSelected ? .black : .white.opacity(0.76))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background {
-                        if isSelected {
-                            Capsule()
-                                .fill(Color.white)
-                                .matchedGeometryEffect(id: "ACTIVE_TAB_PILL", in: namespace)
-                                .shadow(color: .white.opacity(0.25), radius: 8, y: 2)
-                        }
+                        .foregroundStyle(isSelected ? player.accentColor : .white.opacity(0.55))
+                        .frame(width: slotWidth, height: geo.size.height - inset * 2)
+                        .scaleEffect(isSelected && isDragging ? 1.06 : 1.0)
+                        .animation(.easeOut(duration: 0.14), value: activeIndex)
                     }
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, inset)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(
+                        LinearGradient(
+                            colors: [.white.opacity(0.22), .white.opacity(0.05)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
+            )
+            .shadow(color: .black.opacity(0.55), radius: 20, y: 10)
+            .contentShape(Capsule())
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { value in
+                        let localX = min(max(0, value.location.x - inset), innerWidth)
+                        let idx = min(items.count - 1, max(0, Int(localX / slotWidth)))
+                        if !isDragging {
+                            isDragging = true
+                            hoveredTab = idx
+                        } else if idx != hoveredTab {
+                            hoveredTab = idx
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                        dragX = localX
+                    }
+                    .onEnded { value in
+                        let localX = min(max(0, value.location.x - inset), innerWidth)
+                        let finalIdx = min(items.count - 1, max(0, Int(localX / slotWidth)))
+                        let changed = (finalIdx != selectedTab)
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                            selectedTab = finalIdx
+                            isDragging = false
+                        }
+                        if changed {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        }
+                    }
+            )
         }
-        .padding(5)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .stroke(
-                    LinearGradient(
-                        colors: [.white.opacity(0.26), .white.opacity(0.06)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.8
-                )
-        )
-        .shadow(color: .black.opacity(0.50), radius: 18, y: 8)
+        .frame(height: 54)
     }
 }
 
@@ -125,7 +195,7 @@ struct SwipeableMiniPlayerBar: View {
     }
 
     var body: some View {
-        let accent = player.dominantColors.first ?? Color(red: 0.98, green: 0.18, blue: 0.28)
+        let accent = player.accentColor
 
         VStack(spacing: 0) {
             HStack(spacing: 12) {

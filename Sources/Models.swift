@@ -1,5 +1,39 @@
 import Foundation
 
+enum ArtworkURLUpgrader {
+    static func upgrade(_ raw: String, videoID: String? = nil) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("lh3.googleusercontent.com") || trimmed.contains("yt3.ggpht.com") || trimmed.contains("googleusercontent.com") {
+            var s = trimmed
+            if let regex = try? NSRegularExpression(pattern: "=w\\d+-h\\d+[^\\s]*") {
+                s = regex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "=w1200-h1200-l90-rj")
+            } else if let regex = try? NSRegularExpression(pattern: "=s\\d+[^\\s]*") {
+                s = regex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "=w1200-h1200-l90-rj")
+            }
+            if s == trimmed, let eqIdx = trimmed.lastIndex(of: "=") {
+                s = String(trimmed[..<eqIdx]) + "=w1200-h1200-l90-rj"
+            }
+            return URL(string: s)
+        }
+        if trimmed.contains("i.ytimg.com/vi/") {
+            let upgraded = trimmed
+                .replacingOccurrences(of: "/default.jpg", with: "/maxresdefault.jpg")
+                .replacingOccurrences(of: "/mqdefault.jpg", with: "/maxresdefault.jpg")
+                .replacingOccurrences(of: "/hqdefault.jpg", with: "/maxresdefault.jpg")
+                .replacingOccurrences(of: "/sddefault.jpg", with: "/maxresdefault.jpg")
+            return URL(string: upgraded)
+        }
+        if !trimmed.isEmpty, let u = URL(string: trimmed) {
+            return u
+        }
+        if let vid = videoID, !vid.isEmpty {
+            return URL(string: "https://i.ytimg.com/vi/\(vid)/maxresdefault.jpg")
+        }
+        return nil
+    }
+}
+
+
 struct Track: Identifiable, Codable, Hashable {
     let id: String // YouTube 11-char videoId
     let title: String
@@ -34,18 +68,7 @@ struct Track: Identifiable, Codable, Hashable {
     }
 
     var highResArtworkURL: URL? {
-        if artworkURL.contains("lh3.googleusercontent.com") {
-            let upgraded = artworkURL
-                .replacingOccurrences(of: "=w60-h60", with: "=w600-h600")
-                .replacingOccurrences(of: "=w120-h120", with: "=w600-h600")
-                .replacingOccurrences(of: "=w226-h226", with: "=w600-h600")
-                .replacingOccurrences(of: "=w544-h544", with: "=w600-h600")
-            return URL(string: upgraded)
-        }
-        if !artworkURL.isEmpty, let u = URL(string: artworkURL) {
-            return u
-        }
-        return URL(string: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg")
+        ArtworkURLUpgrader.upgrade(artworkURL, videoID: id)
     }
 
     var formattedDuration: String {
@@ -72,14 +95,7 @@ struct YTCollectionItem: Identifiable, Hashable {
     let isAlbum: Bool
 
     var highResArtworkURL: URL? {
-        if artworkURL.contains("lh3.googleusercontent.com") {
-            let upgraded = artworkURL
-                .replacingOccurrences(of: "=w60-h60", with: "=w544-h544")
-                .replacingOccurrences(of: "=w120-h120", with: "=w544-h544")
-                .replacingOccurrences(of: "=w226-h226", with: "=w544-h544")
-            return URL(string: upgraded)
-        }
-        return URL(string: artworkURL)
+        ArtworkURLUpgrader.upgrade(artworkURL)
     }
 }
 

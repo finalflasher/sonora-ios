@@ -27,11 +27,9 @@ final class AudioPlayerManager: ObservableObject {
     @Published var audioLevel: CGFloat = 0
     @Published var bassLevel: CGFloat = 0
     @Published var spectrumBars: [CGFloat] = Array(repeating: 0.08, count: 14)
-    @Published var dominantColors: [Color] = [
-        Color(red: 0.92, green: 0.16, blue: 0.30),
-        Color(red: 0.25, green: 0.12, blue: 0.45),
-        Color(red: 0.08, green: 0.18, blue: 0.36)
-    ]
+    @Published var dominantColors: [Color] = ArtworkColorExtractor.defaultTheme.palette
+    @Published var accentColor: Color = ArtworkColorExtractor.defaultTheme.accent
+    @Published var deepTintColor: Color = ArtworkColorExtractor.defaultTheme.deepTint
 
     // Audio / Video Mode
     @Published var isVideoMode: Bool = false
@@ -529,9 +527,10 @@ final class AudioPlayerManager: ObservableObject {
                 return
             }
 
-            // 3. Resolve verified stream (with Max Quality itag 141 priority)
+            // 3. Resolve all verified candidates (IOS-HLS instant + IOS_MUSIC 256kbps + ANDROID_VR + fallbacks)
             let maxQ = library?.preferMaxQuality ?? true
-            guard let resolved = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ) else {
+            let candidates = await YouTubeMusicService.shared.resolveAudioStreams(videoID: track.id, preferMaxQuality: maxQ)
+            guard !candidates.isEmpty else {
                 if !Task.isCancelled {
                     self.isLoadingStream = false
                     self.isPlaying = false
@@ -539,28 +538,55 @@ final class AudioPlayerManager: ObservableObject {
                 }
                 return
             }
-
             guard !Task.isCancelled else { return }
-            self.qualityBadge = resolved.bitrateLabel
 
-            // 4. Download M4A via URLSession -> play natively via AVAudioEngine (EQ + Reverb + Beat Visualizer!)
-            if !resolved.isHLS {
-                if let localFile = await YouTubeMusicService.shared.downloadToTempM4A(stream: resolved, trackID: track.id) {
-                    guard !Task.isCancelled else { return }
-                    self.beginLocalEnginePlayback(url: localFile, track: track)
-                } else {
-                    if !Task.isCancelled {
-                        self.isLoadingStream = false
-                        self.isPlaying = false
-                        self.errorMessage = "Download failed. Tap to retry."
-                    }
-                    return
-                }
-            } else {
-                self.beginFallbackAVPlayer(url: resolved.url, track: track)
+            let needsEngine = (library?.eqPreset ?? .flat) != .flat
+                || (library?.bassBoostAmount ?? 0) > 0.1
+                || (library?.slowedReverbEnabled ?? false)
+                || (library?.crossfadeSeconds ?? 0) > 0.1
+
+            // Fastest path: instant HLS streaming (<0.4s start, zero 403) when DSP is flat
+            if !needsEngine, let hlsIdx = candidates.firstIndex(where: { $0.isHLS }) {
+                let hls = candidates[hlsIdx]
+                var rest = candidates
+                rest.remove(at: hlsIdx)
+                self.qualityBadge = hls.bitrateLabel
+                AppLogger.shared.log(.stream, "Instant HLS stream [\(hls.sourceName)] -> \(hls.bitrateLabel)")
+                self.beginFallbackAVPlayer(url: hls.url, headers: hls.headers, track: track, remainingCandidates: rest)
+                self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
+                return
             }
 
-            self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
+            // DSP / Direct M4A path: try chunked Range M4A candidates first, auto-falling back to HLS if needed
+            let m4aList = candidates.filter { !$0.isHLS }
+            let hlsList = candidates.filter { $0.isHLS }
+
+            for cand in m4aList {
+                guard !Task.isCancelled else { return }
+                if let localFile = await YouTubeMusicService.shared.downloadToTempM4A(stream: cand, trackID: track.id) {
+                    guard !Task.isCancelled else { return }
+                    self.qualityBadge = cand.bitrateLabel
+                    self.beginLocalEnginePlayback(url: localFile, track: track)
+                    self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
+                    return
+                }
+            }
+
+            // Automatic fallback to HLS instant stream if all direct M4A downloads failed
+            if let hls = hlsList.first {
+                guard !Task.isCancelled else { return }
+                self.qualityBadge = hls.bitrateLabel
+                AppLogger.shared.log(.stream, "Fallback instant HLS [\(hls.sourceName)] -> \(hls.bitrateLabel)")
+                self.beginFallbackAVPlayer(url: hls.url, headers: hls.headers, track: track, remainingCandidates: Array(hlsList.dropFirst()))
+                self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
+                return
+            }
+
+            if !Task.isCancelled {
+                self.isLoadingStream = false
+                self.isPlaying = false
+                self.errorMessage = "Stream unavailable. Tap to retry."
+            }
         }
     }
 
@@ -812,24 +838,54 @@ final class AudioPlayerManager: ObservableObject {
         syncLiveActivity(force: false)
     }
 
-    // MARK: - Fallback AVPlayer (HLS or non-AVAudioFile container)
-    private func beginFallbackAVPlayer(url: URL, track: Track) {
+    // MARK: - Instant Streaming AVPlayer (HLS with HTTP headers + zero-stall instant start)
+    private func beginFallbackAVPlayer(url: URL, headers: [String: String] = [:], track: Track, remainingCandidates: [ResolvedStream] = []) {
         isUsingEngine = false
-        let item = AVPlayerItem(url: url)
+        let item: AVPlayerItem
+        if !headers.isEmpty && !url.isFileURL {
+            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+            item = AVPlayerItem(asset: asset)
+        } else {
+            item = AVPlayerItem(url: url)
+        }
+        item.preferredForwardBufferDuration = 2.0
 
         statusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 switch observedItem.status {
                 case .readyToPlay:
-                    AppLogger.shared.log(.stream, "AVPlayerItem readyToPlay!")
+                    self.isLoadingStream = false
+                    AppLogger.shared.log(.stream, "AVPlayerItem readyToPlay (instant start)")
                 case .failed:
                     let nsErr = observedItem.error as NSError?
-                    let detail = nsErr.map { "\($0.domain) (\($0.code)): \($0.localizedDescription)" } ?? "Unknown AVPlayer error"
+                    let errLogCode = observedItem.errorLog()?.events.last?.errorStatusCode ?? 0
+                    let detail = nsErr.map { "\($0.domain) (\($0.code), http=\(errLogCode)): \($0.localizedDescription)" } ?? "Unknown AVPlayer error (http=\(errLogCode))"
                     AppLogger.shared.log(.error, "AVPlayerItem failed: \(detail)")
-                    self.errorMessage = "Playback failed. Tap to retry."
-                    self.isPlaying = false
-                    self.isLoadingStream = false
+                    if let nextCand = remainingCandidates.first, self.currentTrack?.id == track.id {
+                        AppLogger.shared.log(.stream, "Auto-switching to backup [\(nextCand.sourceName)]...")
+                        let tail = Array(remainingCandidates.dropFirst())
+                        if nextCand.isHLS {
+                            self.qualityBadge = nextCand.bitrateLabel
+                            self.beginFallbackAVPlayer(url: nextCand.url, headers: nextCand.headers, track: track, remainingCandidates: tail)
+                        } else {
+                            Task {
+                                if let local = await YouTubeMusicService.shared.downloadToTempM4A(stream: nextCand, trackID: track.id),
+                                   self.currentTrack?.id == track.id {
+                                    self.qualityBadge = nextCand.bitrateLabel
+                                    self.beginLocalEnginePlayback(url: local, track: track)
+                                } else if self.currentTrack?.id == track.id {
+                                    self.errorMessage = "Playback failed. Tap to retry."
+                                    self.isPlaying = false
+                                    self.isLoadingStream = false
+                                }
+                            }
+                        }
+                    } else {
+                        self.errorMessage = "Playback failed. Tap to retry."
+                        self.isPlaying = false
+                        self.isLoadingStream = false
+                    }
                 default:
                     break
                 }
@@ -837,7 +893,7 @@ final class AudioPlayerManager: ObservableObject {
         }
 
         let avPlayer = AVPlayer(playerItem: item)
-        avPlayer.automaticallyWaitsToMinimizeStalling = true
+        avPlayer.automaticallyWaitsToMinimizeStalling = false
         self.fallbackPlayer = avPlayer
 
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
@@ -920,23 +976,39 @@ final class AudioPlayerManager: ObservableObject {
         decayMeters()
     }
 
-    // MARK: - Artwork Cache + Dynamic Palette Extraction + Lock Screen Metadata
+    // MARK: - Artwork Cache + Dynamic Monotone Theme + Lock Screen Metadata
     private func loadLockScreenArtworkAndPalette(for track: Track) {
         if let cached = artworkImageCache[track.id] {
-            self.dominantColors = ArtworkColorExtractor.extractPalette(from: cached)
+            let theme = ArtworkColorExtractor.extractMonotoneTheme(from: cached)
+            self.dominantColors = theme.palette
+            self.accentColor = theme.accent
+            self.deepTintColor = theme.deepTint
             updateNowPlayingInfo()
             return
         }
         guard let url = track.highResArtworkURL else { return }
         Task.detached(priority: .utility) {
-            if let (data, _) = try? await URLSession.shared.data(from: url),
+            var loadedImage: UIImage? = nil
+            if let (data, resp) = try? await URLSession.shared.data(from: url),
+               (resp as? HTTPURLResponse)?.statusCode ?? 200 < 400,
                let img = UIImage(data: data) {
-                let palette = ArtworkColorExtractor.extractPalette(from: img)
+                loadedImage = img
+            } else if url.absoluteString.contains("maxresdefault.jpg"),
+                      let fallbackURL = URL(string: url.absoluteString.replacingOccurrences(of: "maxresdefault.jpg", with: "hqdefault.jpg")),
+                      let (data, _) = try? await URLSession.shared.data(from: fallbackURL),
+                      let img = UIImage(data: data) {
+                loadedImage = img
+            }
+
+            if let img = loadedImage {
+                let theme = ArtworkColorExtractor.extractMonotoneTheme(from: img)
                 await MainActor.run {
                     self.artworkImageCache[track.id] = img
                     if self.currentTrack?.id == track.id {
-                        withAnimation(.easeInOut(duration: 0.7)) {
-                            self.dominantColors = palette
+                        withAnimation(.easeInOut(duration: 0.55)) {
+                            self.dominantColors = theme.palette
+                            self.accentColor = theme.accent
+                            self.deepTintColor = theme.deepTint
                         }
                         self.updateNowPlayingInfo()
                     }

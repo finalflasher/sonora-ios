@@ -44,7 +44,7 @@ final class AppLogger: ObservableObject {
     }()
 
     private init() {
-        log(.info, "Sonora v2.0.0 (Build 5) initialized")
+        log(.info, "Sonora v2.1.0 (Build 6) initialized")
     }
 
     func log(_ level: LogLevel, _ message: String) {

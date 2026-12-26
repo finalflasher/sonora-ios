@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVKit
 import MediaPlayer
 
@@ -23,7 +24,7 @@ struct NowPlayingView: View {
     @State private var showArtistSheet: Bool = false
     @State private var showAlbumSheet: Bool = false
 
-    private let accent = Color(red: 0.98, green: 0.18, blue: 0.28)
+    private var accent: Color { player.accentColor }
     private var track: Track? { player.currentTrack }
 
     var body: some View {
@@ -83,8 +84,8 @@ struct NowPlayingView: View {
 
                     Spacer()
 
-                    AirPlayPickerButton()
-                        .frame(width: 42, height: 42)
+                    AirPlayPickerButton(accentColor: accent)
+                        .frame(width: 42, height: 36)
 
                     Spacer()
 
@@ -179,11 +180,15 @@ struct NowPlayingView: View {
             action()
         } label: {
             Label(title, systemImage: icon)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(active ? .black : .white.opacity(0.75))
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundStyle(active ? accent : .white.opacity(0.58))
                 .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .background(active ? Color.white : Color.clear, in: Capsule())
+                .padding(.vertical, 5)
+                .background(active ? accent.opacity(0.18) : Color.clear, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(active ? accent.opacity(0.32) : Color.clear, lineWidth: 0.6)
+                )
         }
         .buttonStyle(.plain)
     }
@@ -194,10 +199,10 @@ struct NowPlayingView: View {
             action()
         } label: {
             Image(systemName: icon)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(active ? .black : .white.opacity(0.82))
-                .frame(width: 40, height: 36)
-                .background(active ? Color.white : Color.clear, in: Capsule())
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(active ? accent : .white.opacity(0.68))
+                .frame(width: 42, height: 36)
+                .background(active ? accent.opacity(0.16) : Color.clear, in: Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -241,8 +246,8 @@ struct NowPlayingView: View {
                 accentColor: player.dominantColors.first ?? accent,
                 secondaryColor: player.dominantColors.count > 1 ? player.dominantColors[1] : .purple
             )
-            .frame(maxWidth: 320)
-            .padding(.horizontal, 28)
+            .frame(maxWidth: 340)
+            .padding(.horizontal, 24)
         }
 
         Spacer(minLength: 10)
@@ -263,7 +268,7 @@ struct NowPlayingView: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.title)
-                    .font(.title3.bold())
+                    .font(.system(size: 21, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                     .lineLimit(1)
 
@@ -272,8 +277,8 @@ struct NowPlayingView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text(track.artist)
-                            .font(.body)
-                            .foregroundStyle(.white.opacity(0.76))
+                            .font(.system(size: 16, weight: .medium, design: .rounded))
+                            .foregroundStyle(accent.opacity(0.86))
                             .lineLimit(1)
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.semibold))
@@ -388,7 +393,7 @@ struct NowPlayingView: View {
                 currentTime: isDraggingSlider ? dragTime : player.currentTime,
                 duration: maxDur,
                 segments: player.sponsorSegments,
-                accent: player.dominantColors.first ?? .white,
+                accent: accent,
                 isDragging: $isDraggingSlider,
                 onChanged: { newT in
                     dragTime = newT
@@ -434,16 +439,18 @@ struct NowPlayingView: View {
         .padding(.horizontal, 26)
         .padding(.top, 14)
 
-        // Transport Controls
-        HStack(spacing: 46) {
+        // Refined Minimalist Transport Controls
+        HStack(spacing: 52) {
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 player.previousTrack()
             } label: {
                 Image(systemName: "backward.fill")
-                    .font(.system(size: 28, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 28, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .frame(width: 48, height: 48)
             }
+            .buttonStyle(.plain)
 
             Button {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -451,28 +458,29 @@ struct NowPlayingView: View {
             } label: {
                 if player.isLoadingStream {
                     ProgressView()
-                        .tint(.white)
-                        .scaleEffect(1.3)
-                        .frame(width: 66, height: 66)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .tint(accent)
+                        .scaleEffect(1.25)
+                        .frame(width: 60, height: 60)
                 } else {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 32, weight: .bold))
-                        .foregroundStyle(.black)
-                        .frame(width: 66, height: 66)
-                        .background(Color.white, in: Circle())
-                        .shadow(color: .white.opacity(0.25), radius: 14, y: 4)
+                        .font(.system(size: 42, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .frame(width: 60, height: 60)
+                        .shadow(color: accent.opacity(0.32), radius: 16, y: 4)
                 }
             }
+            .buttonStyle(.plain)
 
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 player.nextTrack()
             } label: {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 28, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 28, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .frame(width: 48, height: 48)
             }
+            .buttonStyle(.plain)
         }
         .padding(.top, 18)
 
@@ -750,15 +758,19 @@ struct HapticScrubBar: View {
 }
 
 struct AirPlayPickerButton: UIViewRepresentable {
+    var accentColor: Color = .white
+
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
-        picker.activeTintColor = UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 1)
-        picker.tintColor = UIColor.white.withAlphaComponent(0.85)
+        picker.activeTintColor = UIColor(accentColor)
+        picker.tintColor = UIColor.white.withAlphaComponent(0.68)
         picker.prioritizesVideoDevices = false
         return picker
     }
 
-    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        uiView.activeTintColor = UIColor(accentColor)
+    }
 }
 
 struct SystemVolumeSlider: UIViewRepresentable {

@@ -30,34 +30,30 @@ struct HomeView: View {
         NavigationStack {
             ScrollView(showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 26) {
-                    // Sign-in Banner
+                    // Minimalist Sign-in Pill
                     if !auth.isSignedIn {
                         Button {
                             showLogin = true
                         } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "person.crop.circle.badge.plus")
-                                    .font(.title2)
-                                    .foregroundStyle(accent)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Connect YouTube Music")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                    Text("Sync Quick Picks, Liked Songs, Playlists & 256 kbps HQ")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
+                            HStack(spacing: 10) {
+                                Image(systemName: "person.crop.circle")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(player.accentColor)
+                                Text("Connect YouTube Music")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.92))
                                 Spacer()
+                                Text("256 kbps HQ")
+                                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.48))
                                 Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.38))
                             }
-                            .padding(14)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .stroke(.white.opacity(0.14), lineWidth: 0.8)
-                            )
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(.white.opacity(0.06), in: Capsule())
+                            .overlay(Capsule().stroke(.white.opacity(0.10), lineWidth: 0.6))
                         }
                         .buttonStyle(.plain)
                         .padding(.horizontal)
@@ -87,14 +83,8 @@ struct HomeView: View {
                     if !ytLikedSongs.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("TWO-WAY SYNCED")
-                                        .font(.caption2.weight(.heavy))
-                                        .tracking(1.2)
-                                        .foregroundStyle(accent)
-                                    Text("Your Liked Songs")
-                                        .font(.title2.bold())
-                                }
+                                Text("Liked Songs")
+                                    .font(.system(size: 21, weight: .bold, design: .rounded))
                                 Spacer()
                                 Button {
                                     if let first = ytLikedSongs.first {
@@ -129,14 +119,8 @@ struct HomeView: View {
                     let collections = ytPlaylists + ytAlbums
                     if !collections.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("YOUTUBE MUSIC LIBRARY")
-                                    .font(.caption2.weight(.heavy))
-                                    .tracking(1.2)
-                                    .foregroundStyle(.secondary)
-                                Text("Your Playlists & Albums")
-                                    .font(.title2.bold())
-                            }
+                            Text("Playlists & Albums")
+                                .font(.system(size: 21, weight: .bold, design: .rounded))
                             .padding(.horizontal)
 
                             ScrollView(.horizontal, showsIndicators: false) {
@@ -171,34 +155,45 @@ struct HomeView: View {
 
                     // Personalized / Curated Discovery Shelves
                     if isLoading && sections.isEmpty {
-                        VStack(spacing: 14) {
+                        VStack(spacing: 12) {
                             ProgressView()
-                                .tint(accent)
-                            Text("Loading your sound...")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .tint(player.accentColor)
+                            Text("Loading...")
+                                .font(.system(size: 13, weight: .medium, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.55))
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.top, 60)
+                        .padding(.top, 64)
+                    } else if sections.isEmpty {
+                        VStack(spacing: 12) {
+                            Text("Couldn't load feed")
+                                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.75))
+                            Button {
+                                Task { await loadHome(force: true) }
+                            } label: {
+                                Text("Retry")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 8)
+                                    .background(player.accentColor, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 64)
                     } else {
                         ForEach(sections) { section in
                             VStack(alignment: .leading, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    if let sub = section.subtitle {
-                                        Text(sub.uppercased())
-                                            .font(.caption2.weight(.bold))
-                                            .tracking(1.0)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Text(section.title)
-                                        .font(.title2.bold())
-                                }
-                                .padding(.horizontal)
+                                Text(section.title)
+                                    .font(.system(size: 21, weight: .bold, design: .rounded))
+                                    .padding(.horizontal)
 
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     LazyHStack(spacing: 14) {
                                         ForEach(section.tracks) { track in
-                                            AlbumCardView(track: track, size: 162) {
+                                            AlbumCardView(track: track, size: 156) {
                                                 player.play(track: track, in: section.tracks)
                                             }
                                         }
@@ -213,9 +208,13 @@ struct HomeView: View {
                 }
                 .padding(.top, 8)
             }
-            .background(library.oledBlackMode ? Color.black.ignoresSafeArea() : Color(red: 0.04, green: 0.04, blue: 0.06).ignoresSafeArea())
+            .background((library.oledBlackMode ? Color.black : Color(red: 0.035, green: 0.035, blue: 0.045)).ignoresSafeArea())
+            .overlay(ProgressiveTopBlurOverlay())
             .refreshable {
-                await loadHome(force: true)
+                // Run in unstructured Task so releasing pull-to-refresh never cancels URLSession!
+                await Task {
+                    await loadHome(force: true)
+                }.value
             }
             .navigationTitle(greeting)
             .toolbar {
@@ -233,7 +232,7 @@ struct HomeView: View {
                     } label: {
                         Image(systemName: auth.isSignedIn ? "person.crop.circle.fill.badge.checkmark" : "person.crop.circle")
                             .font(.title3)
-                            .foregroundStyle(accent)
+                            .foregroundStyle(player.accentColor)
                     }
                 }
             }
@@ -270,23 +269,36 @@ struct HomeView: View {
     private func loadHome(force: Bool) async {
         guard !isLoading || force else { return }
         isLoading = true
-        async let fetchedSections = YouTubeMusicService.shared.fetchPersonalizedHome(filterAI: library.filterAICovers)
-        if auth.isSignedIn {
-            async let liked = YouTubeMusicService.shared.fetchLikedMusic()
-            async let pls = YouTubeMusicService.shared.fetchUserPlaylists()
-            async let albs = YouTubeMusicService.shared.fetchUserAlbums()
-            let (s, l, p, a) = await (fetchedSections, liked, pls, albs)
-            sections = s
-            ytLikedSongs = l
-            ytPlaylists = p
-            ytAlbums = a
-            if !l.isEmpty {
-                library.mergeYTLikedSongs(l)
+        defer { isLoading = false }
+
+        let filterAI = library.filterAICovers
+        let signedIn = auth.isSignedIn
+
+        let result = await Task.detached(priority: .userInitiated) {
+            async let fetchedSections = YouTubeMusicService.shared.fetchPersonalizedHome(filterAI: filterAI)
+            if signedIn {
+                async let liked = YouTubeMusicService.shared.fetchLikedMusic()
+                async let pls = YouTubeMusicService.shared.fetchUserPlaylists()
+                async let albs = YouTubeMusicService.shared.fetchUserAlbums()
+                return await (fetchedSections, liked, pls, albs)
+            } else {
+                let s = await fetchedSections
+                return (s, [Track](), [YTCollectionItem](), [YTCollectionItem]())
             }
-        } else {
-            sections = await fetchedSections
+        }.value
+
+        // Never wipe existing feed if a refresh fails or returns empty
+        if !result.0.isEmpty {
+            sections = result.0
         }
-        isLoading = false
+        if signedIn {
+            if !result.1.isEmpty {
+                ytLikedSongs = result.1
+                library.mergeYTLikedSongs(result.1)
+            }
+            if !result.2.isEmpty { ytPlaylists = result.2 }
+            if !result.3.isEmpty { ytAlbums = result.3 }
+        }
     }
 }
 
@@ -360,7 +372,7 @@ struct SettingsSheetView: View {
                             showLogin = true
                         } label: {
                             Label("Sign in to YouTube Music", systemImage: "arrow.right.circle.fill")
-                                .foregroundStyle(accent)
+                                .foregroundStyle(player.accentColor)
                         }
                     }
                 }

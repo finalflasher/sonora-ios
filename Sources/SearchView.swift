@@ -64,7 +64,7 @@ struct SearchView: View {
                         }
                     }
                     .listStyle(.insetGrouped)
-                    .scrollContentBackground(library.oledBlackMode ? .hidden : .automatic)
+                    .scrollContentBackground(.hidden)
                     .safeAreaInset(edge: .bottom) {
                         Color.clear.frame(height: 144)
                     }
@@ -76,7 +76,8 @@ struct SearchView: View {
                     )
                 }
             }
-            .background(library.oledBlackMode ? Color.black.ignoresSafeArea() : Color(red: 0.04, green: 0.04, blue: 0.06).ignoresSafeArea())
+            .background((library.oledBlackMode ? Color.black : Color(red: 0.035, green: 0.035, blue: 0.045)).ignoresSafeArea())
+            .overlay(ProgressiveTopBlurOverlay())
             .navigationTitle("Search")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Artists, Songs, Lyrics or YouTube URL")
             .onSubmit(of: .search) {

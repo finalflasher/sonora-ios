@@ -28,7 +28,87 @@ final class YouTubeMusicService {
         return nil
     }
 
-    // Download verified M4A stream via URLSession (with exact User-Agent) to local .m4a file so AVAudioEngine / AVPlayer plays 100% natively
+    // Chunked Range downloader (512 KB chunks) bypasses YouTube googlevideo un-ranged HTTP 403
+    private func downloadRangeChunked(stream: ResolvedStream, dest: URL) async -> (ok: Bool, size: Int64, statusCode: Int) {
+        let chunkSize: Int64 = 524_288 // 512 KB chunks
+        let tmpDest = dest.appendingPathExtension("part")
+        try? FileManager.default.removeItem(at: tmpDest)
+        FileManager.default.createFile(atPath: tmpDest.path, contents: nil)
+        guard let handle = try? FileHandle(forWritingTo: tmpDest) else {
+            return (false, 0, -1)
+        }
+        defer { try? handle.closeFile() }
+
+        var offset: Int64 = 0
+        var totalLength: Int64? = nil
+
+        while true {
+            if Task.isCancelled {
+                try? FileManager.default.removeItem(at: tmpDest)
+                return (false, 0, -999)
+            }
+            let end = totalLength.map { min(offset + chunkSize - 1, $0 - 1) } ?? (offset + chunkSize - 1)
+            var req = URLRequest(url: stream.url)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 20
+            for (k, v) in stream.headers {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            req.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
+
+            do {
+                let (data, resp) = try await session.data(for: req)
+                guard let http = resp as? HTTPURLResponse else {
+                    try? FileManager.default.removeItem(at: tmpDest)
+                    return (false, 0, -1)
+                }
+                guard (200..<300).contains(http.statusCode), !data.isEmpty else {
+                    try? FileManager.default.removeItem(at: tmpDest)
+                    return (false, 0, http.statusCode)
+                }
+
+                handle.write(data)
+                offset += Int64(data.count)
+
+                if totalLength == nil {
+                    if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+                       let slash = cr.lastIndex(of: "/"),
+                       let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)) {
+                        totalLength = total
+                    } else if http.statusCode == 200 {
+                        // Server sent entire payload in one response
+                        break
+                    }
+                }
+
+                if let total = totalLength, offset >= total {
+                    break
+                }
+                if data.count < Int(chunkSize) && totalLength == nil {
+                    break
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: tmpDest)
+                return (false, 0, -1)
+            }
+        }
+
+        try? handle.closeFile()
+        guard offset > 32_000 else {
+            try? FileManager.default.removeItem(at: tmpDest)
+            return (false, 0, 200)
+        }
+        try? FileManager.default.removeItem(at: dest)
+        do {
+            try FileManager.default.moveItem(at: tmpDest, to: dest)
+            return (true, offset, 206)
+        } catch {
+            try? FileManager.default.removeItem(at: tmpDest)
+            return (false, 0, -1)
+        }
+    }
+
+    // Download verified M4A stream via chunked Range requests to local .m4a file
     func downloadToTempM4A(stream: ResolvedStream, trackID: String) async -> URL? {
         if let existing = cachedTempM4AIfExists(trackID: trackID) {
             let size = (try? FileManager.default.attributesOfItem(atPath: existing.path)[.size] as? Int64) ?? 0
@@ -38,51 +118,21 @@ final class YouTubeMusicService {
 
         let dest = tempCacheDir.appendingPathComponent("\(trackID).m4a")
         let start = Date()
-        var req = URLRequest(url: stream.url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 30
-        for (k, v) in stream.headers {
-            req.setValue(v, forHTTPHeaderField: k)
-        }
-
-        do {
-            let (tmpURL, resp) = try await session.download(for: req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            guard (200..<300).contains(code) else {
-                AppLogger.record(.error, "M4A download HTTP \(code)")
-                return nil
-            }
-            try? FileManager.default.removeItem(at: dest)
-            try FileManager.default.moveItem(at: tmpURL, to: dest)
-
-            let size = (try? FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? Int64) ?? 0
+        let res = await downloadRangeChunked(stream: stream, dest: dest)
+        if res.ok {
             let elapsed = Date().timeIntervalSince(start)
-            AppLogger.record(.stream, "Cached \(String(format: "%.2f", Double(size)/1_048_576.0)) MB in \(String(format: "%.2f", elapsed))s -> local M4A ready")
+            AppLogger.record(.stream, "Cached \(String(format: "%.2f", Double(res.size)/1_048_576.0)) MB in \(String(format: "%.2f", elapsed))s [\(stream.sourceName)]")
             pruneTempCacheIfNeeded()
             return dest
-        } catch {
-            AppLogger.record(.error, "M4A download failed: \(error.localizedDescription)")
+        } else {
+            AppLogger.record(.warn, "M4A chunked download [\(stream.sourceName)] HTTP \(res.statusCode)")
             return nil
         }
     }
 
     func downloadToDestination(stream: ResolvedStream, dest: URL) async -> Bool {
-        var req = URLRequest(url: stream.url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 40
-        for (k, v) in stream.headers {
-            req.setValue(v, forHTTPHeaderField: k)
-        }
-        do {
-            let (tmpURL, resp) = try await session.download(for: req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            guard (200..<300).contains(code) else { return false }
-            try? FileManager.default.removeItem(at: dest)
-            try FileManager.default.moveItem(at: tmpURL, to: dest)
-            return true
-        } catch {
-            return false
-        }
+        let res = await downloadRangeChunked(stream: stream, dest: dest)
+        return res.ok
     }
 
     func precacheTrack(videoID: String, preferMaxQuality: Bool) async {
@@ -581,7 +631,7 @@ final class YouTubeMusicService {
     }
 
     func resolveAudioStreams(videoID: String, preferMaxQuality: Bool = true) async -> [ResolvedStream] {
-        AppLogger.record(.stream, "Resolving verified stream for videoId=\(videoID)...")
+        AppLogger.record(.stream, "Resolving fast stream for videoId=\(videoID)...")
         let visitorData = await ensureVisitorData()
         let hasAuth = YouTubeAuthManager.shared.cookieHeader != nil
 
@@ -598,7 +648,7 @@ final class YouTubeMusicService {
 
         var clients: [ClientSpec] = []
 
-        // If user is signed in & prefers Max Quality, try authenticated ANDROID_MUSIC / IOS_MUSIC first for itag 141 (256 kbps AAC)
+        // 1. Signed-in YT Music Max Quality (itag 141 — 256 kbps AAC / HQ HLS)
         if preferMaxQuality && hasAuth {
             clients.append(ClientSpec(
                 name: "IOS_MUSIC",
@@ -607,11 +657,12 @@ final class YouTubeMusicService {
                 host: "https://music.youtube.com",
                 ua: "com.google.ios.youtubemusic/7.25 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
                 useAuth: true,
-                preferHLS: false,
+                preferHLS: true,
                 extra: ["deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82"]
             ))
         }
 
+        // 2. IOS with HLS priority (instant <0.4s start, zero PoToken 403, native AVPlayer adaptive AAC)
         clients.append(contentsOf: [
             ClientSpec(
                 name: "IOS",
@@ -620,8 +671,18 @@ final class YouTubeMusicService {
                 host: "https://www.youtube.com",
                 ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
                 useAuth: false,
-                preferHLS: false,
+                preferHLS: true,
                 extra: ["deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82"]
+            ),
+            ClientSpec(
+                name: "ANDROID_VR",
+                headerID: "28",
+                version: "1.61.48",
+                host: "https://www.youtube.com",
+                ua: "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                useAuth: false,
+                preferHLS: false,
+                extra: ["deviceMake": "Oculus", "deviceModel": "Quest 3", "osName": "Android", "osVersion": "12L", "androidSdkVersion": 32]
             ),
             ClientSpec(
                 name: "ANDROID_MUSIC",
@@ -646,6 +707,8 @@ final class YouTubeMusicService {
         ])
 
         var verified: [ResolvedStream] = []
+        var hasHLS = false
+        var hasM4A = false
 
         for spec in clients {
             let candidates = await queryPlayerEndpoint(
@@ -663,22 +726,32 @@ final class YouTubeMusicService {
             )
 
             for cand in candidates {
+                if cand.isHLS && hasHLS { continue }
                 let ok = await probeStreamURL(cand.url, headers: cand.headers, isHLS: cand.isHLS)
                 if ok {
                     AppLogger.record(.stream, "VERIFIED [\(cand.sourceName)] -> \(cand.bitrateLabel)")
                     verified.append(cand)
-                    return verified
+                    if cand.isHLS { hasHLS = true } else { hasM4A = true }
                 }
+            }
+
+            // Once we have at least one fast HLS AND one direct M4A (or 2+ verified streams), stop immediately for max speed!
+            if hasHLS && hasM4A {
+                return verified
+            }
+            if hasHLS && !preferMaxQuality {
+                return verified
             }
         }
 
-        if let piped = await resolveViaPipedFallback(videoID: videoID) {
+        if verified.isEmpty, let piped = await resolveViaPipedFallback(videoID: videoID) {
             verified.append(piped)
-            return verified
         }
 
-        AppLogger.record(.error, "No playable stream verified for \(videoID)")
-        return []
+        if verified.isEmpty {
+            AppLogger.record(.error, "No playable stream verified for \(videoID)")
+        }
+        return verified
     }
 
     private func queryPlayerEndpoint(
