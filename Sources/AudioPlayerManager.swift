@@ -641,24 +641,6 @@ final class AudioPlayerManager: ObservableObject {
         loadTask = Task {
             configureAudioSession()
 
-            // Helper for handling stream failure without killing the currently playing song
-            func handleResolveFailure() {
-                guard !Task.isCancelled else { return }
-                self.isLoadingStream = false
-                if shouldCrossfade {
-                    AppLogger.shared.log(.warn, "Next track '\(track.title)' unavailable — keeping current song playing")
-                    self.errorMessage = "Next track unavailable"
-                    Task {
-                        try? await Task.sleep(nanoseconds: 2_500_000_000)
-                        if self.errorMessage == "Next track unavailable" {
-                            self.errorMessage = nil
-                        }
-                    }
-                } else {
-                    self.errorMessage = "Stream unavailable. Tap to retry."
-                    self.isPlaying = false
-                }
-            }
 
             // 1. Offline downloaded file check
             if let lib = library, lib.isDownloaded(track.id) {
@@ -707,7 +689,7 @@ final class AudioPlayerManager: ObservableObject {
                 candidates = await YouTubeMusicService.shared.resolveAudioStreams(videoID: track.id, preferMaxQuality: maxQ)
             }
             guard !candidates.isEmpty else {
-                handleResolveFailure()
+                if !Task.isCancelled { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
                 return
             }
             guard !Task.isCancelled else { return }
@@ -743,7 +725,7 @@ final class AudioPlayerManager: ObservableObject {
                             return
                         }
                     }
-                    handleResolveFailure()
+                    if !Task.isCancelled { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
                     return
                 } else if let first = candidates.first {
                     let rest = Array(candidates.dropFirst())
@@ -797,7 +779,7 @@ final class AudioPlayerManager: ObservableObject {
                         return
                     }
                 }
-                handleResolveFailure()
+                if !Task.isCancelled { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
                 return
             } else if let first = candidates.first {
                 guard !Task.isCancelled else { return }
@@ -809,7 +791,24 @@ final class AudioPlayerManager: ObservableObject {
                 return
             }
 
-            handleResolveFailure()
+            if !Task.isCancelled { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
+        }
+    }
+
+    private func handleResolveFailure(for track: Track, wasCrossfade: Bool) {
+        self.isLoadingStream = false
+        if wasCrossfade {
+            AppLogger.shared.log(.warn, "Next track '\(track.title)' unavailable — keeping current song playing")
+            self.errorMessage = "Next track unavailable"
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                if self?.errorMessage == "Next track unavailable" {
+                    self?.errorMessage = nil
+                }
+            }
+        } else {
+            self.errorMessage = "Stream unavailable. Tap to retry."
+            self.isPlaying = false
         }
     }
 
