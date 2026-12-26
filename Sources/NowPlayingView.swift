@@ -1267,7 +1267,7 @@ struct VisualizerSettingsSheetView: View {
                     title: "Sensitivity",
                     valueText: String(format: "%.2fx", library.visualizerSensitivity),
                     value: $library.visualizerSensitivity,
-                    range: 0.45...2.30,
+                    range: 0.10...1.90,
                     step: 0.05
                 )
 
@@ -1275,7 +1275,7 @@ struct VisualizerSettingsSheetView: View {
                     title: "Smoothness",
                     valueText: "\(Int((library.visualizerSmoothness * 100).rounded()))%",
                     value: $library.visualizerSmoothness,
-                    range: 0.15...0.90,
+                    range: 0.53...1.27,
                     step: 0.01
                 )
 
@@ -1283,7 +1283,7 @@ struct VisualizerSettingsSheetView: View {
                     title: "Height",
                     valueText: "\(Int((library.visualizerHeightFraction * 100).rounded()))%",
                     value: $library.visualizerHeightFraction,
-                    range: 0.24...0.85,
+                    range: 0.55...1.15,
                     step: 0.01
                 )
 
@@ -1291,7 +1291,7 @@ struct VisualizerSettingsSheetView: View {
                     title: "Opacity",
                     valueText: "\(Int((library.visualizerOpacity * 100).rounded()))%",
                     value: $library.visualizerOpacity,
-                    range: 0.25...1.00,
+                    range: 0.24...0.98,
                     step: 0.01
                 )
 
@@ -1306,7 +1306,7 @@ struct VisualizerSettingsSheetView: View {
                             get: { Double(library.visualizerBarCount) },
                             set: { library.visualizerBarCount = Int($0.rounded()) }
                         ),
-                        in: 20...56,
+                        in: 38...74,
                         step: 2
                     )
                     .tint(accent)
