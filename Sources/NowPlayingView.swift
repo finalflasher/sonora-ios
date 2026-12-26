@@ -535,6 +535,7 @@ struct NowPlayingView: View {
                         .frame(width: 60, height: 60)
                 } else {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .contentTransition(.symbolEffect(.replace))
                         .font(.system(size: 42, weight: .semibold))
                         .foregroundStyle(accent)
                         .frame(width: 60, height: 60)
@@ -596,6 +597,7 @@ struct NowPlayingView: View {
                 player.togglePlayPause()
             } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .contentTransition(.symbolEffect(.replace))
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
                     .frame(width: 36, height: 36)
