@@ -156,7 +156,7 @@ struct LibraryView: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(library.oledBlackMode ? .hidden : .automatic)
-            .background(library.oledBlackMode ? Color.black.ignoresSafeArea() : Color.clear)
+            .background((library.oledBlackMode ? Color.black : Color.clear).ignoresSafeArea())
             .safeAreaInset(edge: .bottom) {
                 Color.clear.frame(height: 144)
             }
@@ -281,7 +281,7 @@ struct TrackCollectionDetailView: View {
                 }
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(library.oledBlackMode ? .hidden : .automatic)
-                .background(library.oledBlackMode ? Color.black.ignoresSafeArea() : Color.clear)
+                .background((library.oledBlackMode ? Color.black : Color.clear).ignoresSafeArea())
                 .safeAreaInset(edge: .bottom) {
                     Color.clear.frame(height: 144)
                 }
