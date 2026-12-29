@@ -1,11 +1,90 @@
 import SwiftUI
 import UIKit
+import ImageIO
 
 struct MonotoneTheme {
     let accent: Color           // First Contrast: primary dominant highlight from artwork
     let secondaryAccent: Color  // Second Contrast: complementary contrasting hue (>= 45° away) from artwork
     let deepTint: Color         // Rich ultra-dark surface tint derived from the dominant hue
     let palette: [Color]        // [accent, midGlow, deepTint, secondaryAccent] for subtle ambient backdrop
+}
+
+// MARK: - Cost-Aware Artwork Image Cache & ImageIO Downsampler
+
+final class SonoraImageCache {
+    static let shared = SonoraImageCache()
+    private let cache = NSCache<NSString, UIImage>()
+    private let lock = NSLock()
+    private var themeCache: [String: MonotoneTheme] = [:]
+
+    static let session: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.urlCache = URLCache(memoryCapacity: 24 * 1024 * 1024, diskCapacity: 150 * 1024 * 1024)
+        cfg.requestCachePolicy = .returnCacheDataElseLoad
+        cfg.httpMaximumConnectionsPerHost = 6
+        return URLSession(configuration: cfg)
+    }()
+
+    private init() {
+        cache.countLimit = 220
+        cache.totalCostLimit = 80 * 1024 * 1024
+    }
+
+    static func byteCost(_ image: UIImage) -> Int {
+        if let cg = image.cgImage {
+            return cg.bytesPerRow * cg.height
+        }
+        let s = image.scale
+        return Int(image.size.width * s * image.size.height * s * 4)
+    }
+
+    static func downsample(data: Data, maxPixelSize: CGFloat) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(64, Int(maxPixelSize))
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+            guard let fallback = UIImage(data: data) else { return nil }
+            return fallback.preparingForDisplay() ?? fallback
+        }
+        return UIImage(cgImage: cg)
+    }
+
+    func image(for key: String, maxPixelSize: CGFloat) -> UIImage? {
+        let tier = maxPixelSize <= 420 ? "t|" : "f|"
+        if let exact = cache.object(forKey: (tier + key) as NSString) {
+            return exact
+        }
+        if maxPixelSize <= 420, let full = cache.object(forKey: ("f|" + key) as NSString) {
+            return full
+        }
+        return nil
+    }
+
+    func set(_ image: UIImage, for key: String, maxPixelSize: CGFloat) {
+        let tier = maxPixelSize <= 420 ? "t|" : "f|"
+        cache.setObject(image, forKey: (tier + key) as NSString, cost: Self.byteCost(image))
+    }
+
+    func cachedTheme(for key: String) -> MonotoneTheme? {
+        lock.lock()
+        defer { lock.unlock() }
+        return themeCache[key]
+    }
+
+    func storeTheme(_ theme: MonotoneTheme, for key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if themeCache.count > 120 {
+            themeCache.removeAll(keepingCapacity: true)
+        }
+        themeCache[key] = theme
+    }
 }
 
 enum ArtworkColorExtractor {
@@ -23,7 +102,33 @@ enum ArtworkColorExtractor {
 
     static let defaultPalette: [Color] = defaultTheme.palette
 
-    static func extractMonotoneTheme(from image: UIImage) -> MonotoneTheme {
+    /// Zero-allocation pure-Swift RGB -> HSV conversion (replaces 400x UIColor + Obj-C getHue calls).
+    @inline(__always)
+    private static func rgbToHSV(r: Double, g: Double, b: Double) -> (h: Double, s: Double, v: Double) {
+        let maxC = max(r, max(g, b))
+        let minC = min(r, min(g, b))
+        let delta = maxC - minC
+        let v = maxC
+        let s = maxC > 0.0001 ? (delta / maxC) : 0.0
+        var h = 0.0
+        if delta > 0.0001 {
+            if maxC == r {
+                h = ((g - b) / delta).truncatingRemainder(dividingBy: 6.0)
+                if h < 0 { h += 6.0 }
+            } else if maxC == g {
+                h = ((b - r) / delta) + 2.0
+            } else {
+                h = ((r - g) / delta) + 4.0
+            }
+            h /= 6.0
+        }
+        return (h, s, v)
+    }
+
+    static func extractMonotoneTheme(from image: UIImage, cacheKey: String? = nil) -> MonotoneTheme {
+        if let cacheKey, let cached = SonoraImageCache.shared.cachedTheme(for: cacheKey) {
+            return cached
+        }
         guard let cgImage = image.cgImage else { return defaultTheme }
         let width = 24
         let height = 24
@@ -50,29 +155,22 @@ enum ArtworkColorExtractor {
         var totalSat: Double = 0
         var sampleCount: Double = 0
 
-        let marginX = 2
-        let marginY = 2
-
-        for y in marginY..<(height - marginY) {
-            for x in marginX..<(width - marginX) {
-                let idx = (y * width + x) * 4
-                let r = Double(raw[idx]) / 255.0
-                let g = Double(raw[idx + 1]) / 255.0
-                let b = Double(raw[idx + 2]) / 255.0
-                let ui = UIColor(red: r, green: g, blue: b, alpha: 1.0)
-                var h: CGFloat = 0, s: CGFloat = 0, br: CGFloat = 0, a: CGFloat = 0
-                ui.getHue(&h, saturation: &s, brightness: &br, alpha: &a)
-
-                let hue = Double(h)
-                let sat = Double(s)
-                let val = Double(br)
+        let inv255 = 1.0 / 255.0
+        for y in 2..<(height - 2) {
+            let rowOffset = y * width
+            for x in 2..<(width - 2) {
+                let idx = (rowOffset + x) * 4
+                let (hue, sat, val) = rgbToHSV(
+                    r: Double(raw[idx]) * inv255,
+                    g: Double(raw[idx + 1]) * inv255,
+                    b: Double(raw[idx + 2]) * inv255
+                )
                 totalSat += sat
                 sampleCount += 1
 
                 // Skip near-black shadows, blown-out whites, and grey haze
                 guard val > 0.18 && val < 0.96 && sat > 0.16 else { continue }
 
-                // Balanced weighting so large vivid skies/backdrops aren't drowned out by tiny flecks
                 let brightnessFactor = 1.0 - abs(val - 0.62) * 0.85
                 let weight = pow(sat, 1.15) * max(0.28, brightnessFactor)
                 let bin = min(binCount - 1, max(0, Int(hue * Double(binCount))))
@@ -85,72 +183,72 @@ enum ArtworkColorExtractor {
         let avgSat = sampleCount > 0 ? totalSat / sampleCount : 0
         var bestBin = -1
         var maxWeight: Double = 0
-        for b in 0..<binCount {
-            if binWeight[b] > maxWeight {
-                maxWeight = binWeight[b]
-                bestBin = b
-            }
+        for b in 0..<binCount where binWeight[b] > maxWeight {
+            maxWeight = binWeight[b]
+            bestBin = b
         }
 
+        let theme: MonotoneTheme
         // True monochrome / B&W cover -> crisp pure silver-white + soft platinum 2-tone accent
         if bestBin < 0 || (maxWeight < 0.35 && avgSat < 0.12) {
-            return MonotoneTheme(
+            theme = MonotoneTheme(
                 accent: Color(white: 0.94),
                 secondaryAccent: Color(white: 0.72),
                 deepTint: Color(white: 0.07),
                 palette: [Color(white: 0.42), Color(white: 0.20), Color(white: 0.06), Color(white: 0.72)]
             )
-        }
-
-        let dominantHue = binHueSum[bestBin] / maxWeight
-        let dominantSat = binSatSum[bestBin] / maxWeight
-
-        // First Contrast: vibrant Apple-grade primary monotone accent
-        let accentSat = min(0.90, max(0.64, dominantSat * 1.15))
-        let accent = Color(hue: dominantHue, saturation: accentSat, brightness: 0.95)
-
-        // Second Contrast: find strongest distinct contrasting hue (>= 45° away on hue wheel) in artwork
-        var secondBin = -1
-        var secondMaxWeight: Double = 0
-        for b in 0..<binCount where binWeight[b] > 0 {
-            let candidateHue = binHueSum[b] / binWeight[b]
-            let rawDist = abs(candidateHue - dominantHue)
-            let circDist = min(rawDist, 1.0 - rawDist)
-            if circDist >= 0.125 && binWeight[b] > secondMaxWeight {
-                secondMaxWeight = binWeight[b]
-                secondBin = b
-            }
-        }
-
-        let secondaryAccent: Color
-        if secondBin >= 0 && secondMaxWeight >= maxWeight * 0.14 {
-            let secondHue = binHueSum[secondBin] / secondMaxWeight
-            let secondSat = binSatSum[secondBin] / secondMaxWeight
-            secondaryAccent = Color(
-                hue: secondHue,
-                saturation: min(0.88, max(0.58, secondSat * 1.12)),
-                brightness: 0.95
-            )
         } else {
-            // Monochromatic artwork -> harmonious split-tonal second contrast
-            let shiftedHue = (dominantHue + 0.12).truncatingRemainder(dividingBy: 1.0)
-            secondaryAccent = Color(
-                hue: shiftedHue,
-                saturation: min(0.68, max(0.42, accentSat * 0.72)),
-                brightness: 0.97
+            let dominantHue = binHueSum[bestBin] / maxWeight
+            let dominantSat = binSatSum[bestBin] / maxWeight
+
+            let accentSat = min(0.90, max(0.64, dominantSat * 1.15))
+            let accent = Color(hue: dominantHue, saturation: accentSat, brightness: 0.95)
+
+            var secondBin = -1
+            var secondMaxWeight: Double = 0
+            for b in 0..<binCount where binWeight[b] > 0 {
+                let candidateHue = binHueSum[b] / binWeight[b]
+                let rawDist = abs(candidateHue - dominantHue)
+                let circDist = min(rawDist, 1.0 - rawDist)
+                if circDist >= 0.125 && binWeight[b] > secondMaxWeight {
+                    secondMaxWeight = binWeight[b]
+                    secondBin = b
+                }
+            }
+
+            let secondaryAccent: Color
+            if secondBin >= 0 && secondMaxWeight >= maxWeight * 0.14 {
+                let secondHue = binHueSum[secondBin] / secondMaxWeight
+                let secondSat = binSatSum[secondBin] / secondMaxWeight
+                secondaryAccent = Color(
+                    hue: secondHue,
+                    saturation: min(0.88, max(0.58, secondSat * 1.12)),
+                    brightness: 0.95
+                )
+            } else {
+                let shiftedHue = (dominantHue + 0.12).truncatingRemainder(dividingBy: 1.0)
+                secondaryAccent = Color(
+                    hue: shiftedHue,
+                    saturation: min(0.68, max(0.42, accentSat * 0.72)),
+                    brightness: 0.97
+                )
+            }
+
+            let midGlow = Color(hue: dominantHue, saturation: min(0.76, max(0.42, dominantSat * 0.92)), brightness: 0.34)
+            let deepTint = Color(hue: dominantHue, saturation: min(0.56, max(0.26, dominantSat * 0.70)), brightness: 0.11)
+
+            theme = MonotoneTheme(
+                accent: accent,
+                secondaryAccent: secondaryAccent,
+                deepTint: deepTint,
+                palette: [accent, midGlow, deepTint, secondaryAccent]
             )
         }
 
-        // Rich atmospheric mid-tone & deep obsidian tint
-        let midGlow = Color(hue: dominantHue, saturation: min(0.76, max(0.42, dominantSat * 0.92)), brightness: 0.34)
-        let deepTint = Color(hue: dominantHue, saturation: min(0.56, max(0.26, dominantSat * 0.70)), brightness: 0.11)
-
-        return MonotoneTheme(
-            accent: accent,
-            secondaryAccent: secondaryAccent,
-            deepTint: deepTint,
-            palette: [accent, midGlow, deepTint, secondaryAccent]
-        )
+        if let cacheKey {
+            SonoraImageCache.shared.storeTheme(theme, for: cacheKey)
+        }
+        return theme
     }
 
     static func extractPalette(from image: UIImage) -> [Color] {
@@ -161,40 +259,76 @@ enum ArtworkColorExtractor {
 struct ArtworkImageView: View {
     let url: URL?
     var cornerRadius: CGFloat = 12
-    @State private var useFallbackURL = false
+    var maxPixelSize: CGFloat = 420
 
-    private var effectiveURL: URL? {
+    @State private var loadedImage: UIImage?
+    @State private var loadedKey: String = ""
+
+    private var requestKey: String {
+        guard let url else { return "" }
+        let tier = maxPixelSize <= 420 ? "t" : "f"
+        return "\(tier)|\(url.absoluteString)"
+    }
+
+    private func syncImage() -> UIImage? {
         guard let url else { return nil }
-        if useFallbackURL && url.absoluteString.contains("maxresdefault.jpg") {
-            return URL(string: url.absoluteString.replacingOccurrences(of: "maxresdefault.jpg", with: "hqdefault.jpg"))
+        if loadedKey == requestKey, let img = loadedImage {
+            return img
         }
-        return url
+        return SonoraImageCache.shared.image(for: url.absoluteString, maxPixelSize: maxPixelSize)
     }
 
     var body: some View {
-        AsyncImage(url: effectiveURL) { phase in
-            switch phase {
-            case .success(let image):
-                image
+        Group {
+            if let img = syncImage() {
+                Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
-            case .failure:
-                placeholder
-                    .onAppear {
-                        if !useFallbackURL, let s = url?.absoluteString, s.contains("maxresdefault.jpg") {
-                            useFallbackURL = true
-                        }
-                    }
-            case .empty:
-                placeholder
-            @unknown default:
+            } else {
                 placeholder
             }
         }
         .clipped()
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .onChange(of: url) { _, _ in
-            useFallbackURL = false
+        .task(id: requestKey) {
+            guard let url else { return }
+            let primaryKey = url.absoluteString
+            if let cached = SonoraImageCache.shared.image(for: primaryKey, maxPixelSize: maxPixelSize) {
+                loadedKey = requestKey
+                loadedImage = cached
+                return
+            }
+
+            let candidates: [URL] = {
+                var list = [url]
+                if primaryKey.contains("maxresdefault.jpg"),
+                   let fb = URL(string: primaryKey.replacingOccurrences(of: "maxresdefault.jpg", with: "hqdefault.jpg")) {
+                    list.append(fb)
+                }
+                return list
+            }()
+            let targetPx = maxPixelSize
+
+            let decoded: UIImage? = await Task.detached(priority: .utility) {
+                for candidate in candidates {
+                    var req = URLRequest(url: candidate)
+                    req.cachePolicy = .returnCacheDataElseLoad
+                    guard let (data, resp) = try? await SonoraImageCache.session.data(for: req),
+                          let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                          let img = SonoraImageCache.downsample(data: data, maxPixelSize: targetPx),
+                          img.size.width > 16, img.size.height > 16 else {
+                        continue
+                    }
+                    return img
+                }
+                return nil
+            }.value
+
+            if let decoded, !Task.isCancelled {
+                SonoraImageCache.shared.set(decoded, for: primaryKey, maxPixelSize: maxPixelSize)
+                loadedKey = requestKey
+                loadedImage = decoded
+            }
         }
     }
 
@@ -295,7 +429,7 @@ struct BeatReactiveArtworkView: View {
     let secondaryColor: Color
 
     var body: some View {
-        ArtworkImageView(url: url, cornerRadius: 16)
+        ArtworkImageView(url: url, cornerRadius: 16, maxPixelSize: 1200)
             .aspectRatio(1, contentMode: .fit)
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)

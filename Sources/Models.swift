@@ -1,14 +1,18 @@
 import Foundation
 
 enum ArtworkURLUpgrader {
+    private static let whRegex = try? NSRegularExpression(pattern: "=w\\d+-h\\d+[^\\s]*")
+    private static let sRegex = try? NSRegularExpression(pattern: "=s\\d+[^\\s]*")
+
     static func upgrade(_ raw: String, videoID: String? = nil) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.contains("lh3.googleusercontent.com") || trimmed.contains("yt3.ggpht.com") || trimmed.contains("googleusercontent.com") {
             var s = trimmed
-            if let regex = try? NSRegularExpression(pattern: "=w\\d+-h\\d+[^\\s]*") {
-                s = regex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "=w1200-h1200-l90-rj")
-            } else if let regex = try? NSRegularExpression(pattern: "=s\\d+[^\\s]*") {
-                s = regex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "=w1200-h1200-l90-rj")
+            let range = NSRange(s.startIndex..., in: s)
+            if let regex = whRegex, regex.firstMatch(in: s, range: range) != nil {
+                s = regex.stringByReplacingMatches(in: s, range: range, withTemplate: "=w1200-h1200-l90-rj")
+            } else if let regex = sRegex, regex.firstMatch(in: s, range: range) != nil {
+                s = regex.stringByReplacingMatches(in: s, range: range, withTemplate: "=w1200-h1200-l90-rj")
             }
             if s == trimmed, let eqIdx = trimmed.lastIndex(of: "=") {
                 s = String(trimmed[..<eqIdx]) + "=w1200-h1200-l90-rj"

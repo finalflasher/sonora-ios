@@ -94,7 +94,12 @@ final class AudioPlayerManager: ObservableObject {
     private var skippedSegmentIDs: Set<UUID> = []
 
     private weak var library: LibraryStore?
-    private var artworkImageCache: [String: UIImage] = [:]
+    private let artworkImageCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 40
+        c.totalCostLimit = 48 * 1024 * 1024
+        return c
+    }()
 
     init() {
         configureAudioSession()
@@ -1372,8 +1377,8 @@ final class AudioPlayerManager: ObservableObject {
 
     // MARK: - Artwork Cache + Dynamic Vibrant Theme + Guaranteed Lock Screen Artwork
     private func loadLockScreenArtworkAndPalette(for track: Track) {
-        if let cached = artworkImageCache[track.id] {
-            let theme = ArtworkColorExtractor.extractMonotoneTheme(from: cached)
+        if let cached = artworkImageCache.object(forKey: track.id as NSString) {
+            let theme = ArtworkColorExtractor.extractMonotoneTheme(from: cached, cacheKey: track.id)
             withAnimation(.easeInOut(duration: 0.45)) {
                 self.dominantColors = theme.palette
                 self.accentColor = theme.accent
@@ -1399,9 +1404,10 @@ final class AudioPlayerManager: ObservableObject {
             for u in candidateURLs {
                 var req = URLRequest(url: u)
                 req.timeoutInterval = 10
-                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                req.cachePolicy = .returnCacheDataElseLoad
+                if let (data, resp) = try? await SonoraImageCache.session.data(for: req),
                    (resp as? HTTPURLResponse)?.statusCode ?? 200 < 400,
-                   let img = UIImage(data: data), img.size.width > 16 {
+                   let img = SonoraImageCache.downsample(data: data, maxPixelSize: 640), img.size.width > 16 {
                     // Render to crisp 600x600 sRGB bitmap so iOS Lock Screen MediaRemote NEVER shows a grey box
                     let targetSize = CGSize(width: 600, height: 600)
                     let format = UIGraphicsImageRendererFormat()
@@ -1426,9 +1432,10 @@ final class AudioPlayerManager: ObservableObject {
             }
 
             if let img = loadedImage {
-                let theme = ArtworkColorExtractor.extractMonotoneTheme(from: img)
+                let theme = ArtworkColorExtractor.extractMonotoneTheme(from: img, cacheKey: track.id)
+                let cost = SonoraImageCache.byteCost(img)
                 await MainActor.run {
-                    self.artworkImageCache[track.id] = img
+                    self.artworkImageCache.setObject(img, forKey: track.id as NSString, cost: cost)
                     if self.currentTrack?.id == track.id {
                         withAnimation(.easeInOut(duration: 0.45)) {
                             self.dominantColors = theme.palette
@@ -1453,7 +1460,7 @@ final class AudioPlayerManager: ObservableObject {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
-        if let img = artworkImageCache[track.id] {
+        if let img = artworkImageCache.object(forKey: track.id as NSString) {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -1464,7 +1471,8 @@ final class AudioPlayerManager: ObservableObject {
             updateNowPlayingInfo()
             return
         }
-        if info[MPMediaItemPropertyArtwork] == nil, let track = currentTrack, let img = artworkImageCache[track.id] {
+        if info[MPMediaItemPropertyArtwork] == nil, let track = currentTrack,
+           let img = artworkImageCache.object(forKey: track.id as NSString) {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
         }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime

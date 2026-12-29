@@ -76,10 +76,11 @@ final class LyricsService {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private static let lrcRegex = try? NSRegularExpression(pattern: #"\[(\d{2}):(\d{2})(?:\.(\d{2,3}))?\]\s*(.*)"#)
+
     private func parseLRC(_ lrc: String) -> [SyncedLyricLine] {
         var lines: [SyncedLyricLine] = []
-        let pattern = #"\[(\d{2}):(\d{2})(?:\.(\d{2,3}))?\]\s*(.*)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let regex = Self.lrcRegex else { return [] }
 
         for rawLine in lrc.components(separatedBy: .newlines) {
             let ns = rawLine as NSString

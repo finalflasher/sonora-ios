@@ -239,7 +239,7 @@ final class LibraryStore: ObservableObject {
     }
 
     func tracks(for playlist: UserPlaylist) -> [Track] {
-        let map = Dictionary(uniqueKeysWithValues: (savedTracks + recentlyPlayed).map { ($0.id, $0) })
+        let map = Dictionary((savedTracks + recentlyPlayed).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return playlist.trackIDs.compactMap { map[$0] }
     }
 
@@ -437,6 +437,8 @@ final class LibraryStore: ObservableObject {
         downloadedIDs = Set(files.filter { $0.hasSuffix(".m4a") }.map { $0.replacingOccurrences(of: ".m4a", with: "") })
     }
 
+    private var saveTask: Task<Void, Never>?
+
     private func saveState() {
         let state = PersistedState(
             savedTracks: savedTracks,
@@ -471,8 +473,14 @@ final class LibraryStore: ObservableObject {
             visualizerBarCount: visualizerBarCount,
             visualizerDefaultsVersion: 2
         )
-        if let data = try? JSONEncoder().encode(state) {
-            try? data.write(to: stateURL, options: .atomic)
+        let targetURL = stateURL
+        saveTask?.cancel()
+        saveTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled else { return }
+            if let data = try? JSONEncoder().encode(state) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
         }
     }
 

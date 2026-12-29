@@ -16,7 +16,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
       - name: Generate Xcode Project
         run: xcodegen generate
@@ -44,6 +44,47 @@ jobs:
           zip -qry Sonora.ipa Payload
           ls -lh Sonora.ipa
 
+      - name: Run Sonora Benchmarks & IPA Footprint Audit
+        run: |
+          APP_PATH="build/Release-iphoneos/Sonora.app"
+          IPA_BYTES=$(stat -f%z Sonora.ipa)
+          APP_KB=$(du -sk "$APP_PATH" | awk '{print $1}')
+          BIN_BYTES=$(stat -f%z "$APP_PATH/Sonora")
+          ASSETS_BYTES=$(stat -f%z "$APP_PATH/Assets.car" 2>/dev/null || echo 0)
+          ARCHS=$(lipo -info "$APP_PATH/Sonora" 2>&1 || true)
+          VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PATH/Info.plist")
+          BASELINE_IPA=1169500
+          DELTA_BYTES=$((IPA_BYTES - BASELINE_IPA))
+
+          {
+            echo "## Sonora v${VER} (Build ${BUILD}) Benchmark & IPA Audit"
+            echo ""
+            echo "### Static IPA & Bundle Footprint"
+            echo "- Architectures: \`${ARCHS}\`"
+            echo "- \`Sonora.ipa\`: **${IPA_BYTES} bytes** (vs v3.1.1 baseline ${BASELINE_IPA} bytes, delta: ${DELTA_BYTES} bytes)"
+            echo "- Uncompressed \`Sonora.app\`: **${APP_KB} KB**"
+            echo "- Main Mach-O (\`Sonora\`): **${BIN_BYTES} bytes**"
+            echo "- \`Assets.car\`: **${ASSETS_BYTES} bytes**"
+            echo ""
+            echo "### Automated macOS Micro-Benchmarks"
+            echo '```text'
+            if [ -f "scripts/benchmark_sonora.swift" ]; then
+              swiftc -O scripts/benchmark_sonora.swift -o /tmp/bench_sonora
+              /tmp/bench_sonora
+              rm -f /tmp/bench_sonora
+            fi
+            echo '```'
+          } | tee benchmark-report.md
+
+          cat benchmark-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Benchmark Report Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonora-benchmark-report
+          path: benchmark-report.md
+
       - name: Publish GitHub Release & Update SideStore Source
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -53,13 +94,28 @@ jobs:
           TAG="v${VER}"
           SIZE=$(stat -f%z Sonora.ipa)
           NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          NOTES_FILE="release-notes.md"
+          {
+            echo "Sonora v${VER} (Build ${BUILD}) — Performance Optimization & Benchmark Release"
+            echo ""
+            echo "### Key Optimizations"
+            echo "- Precompiled static regexes in \`ArtworkURLUpgrader\` and \`LyricsService\`."
+            echo "- Cost-aware \`SonoraImageCache\` (80 MB \`NSCache\`, 24/150 MB \`URLCache\`, resolution-tier buckets, \`ImageIO\` downsampling) replacing uncached \`AsyncImage\`."
+            echo "- Pure-Swift RGB→HSV palette extraction (zero \`UIColor\`/\`getHue\` allocations) + URL theme memoization cache."
+            echo "- Bounded \`NSCache\` for Lock Screen artwork in \`AudioPlayerManager\` (fixes unbounded dictionary growth)."
+            echo "- Debounced background JSON persistence in \`LibraryStore\` (keeps slider drags 120fps) + duplicate-ID guard."
+            echo "- Reused \`UIImpactFeedbackGenerator\` instances in \`FloatingLiquidTabBar\`."
+            echo ""
+            cat benchmark-report.md
+          } > "$NOTES_FILE"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" Sonora.ipa --clobber
+            gh release edit "$TAG" --title "Sonora v${VER} (Build ${BUILD})" --notes-file "$NOTES_FILE"
           else
             gh release create "$TAG" Sonora.ipa \
               --title "Sonora v${VER} (Build ${BUILD})" \
-              --notes "Sonora v${VER} (Build ${BUILD}) — Apple Music UI + Ad-Free YouTube Music backend for iOS (SideStore IPA)."
+              --notes-file "$NOTES_FILE"
           fi
 
           python3 - << PYEOF
@@ -72,7 +128,7 @@ jobs:
               "version": "${VER}",
               "buildVersion": "${BUILD}",
               "date": "${NOW}",
-              "localizedDescription": "Sonora v${VER} (Build ${BUILD})",
+              "localizedDescription": "Sonora v${VER} (Build ${BUILD}) — Precompiled regexes, ImageIO downsampling cache, pure-Swift HSV palette extraction, bounded Lock Screen cache, and debounced background persistence.",
               "downloadURL": "https://github.com/finalflasher/sonora-ios/releases/download/${TAG}/Sonora.ipa",
               "size": int("${SIZE}"),
               "minOSVersion": "17.0"

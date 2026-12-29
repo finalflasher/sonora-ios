@@ -60,6 +60,8 @@ struct FloatingLiquidTabBar: View {
     @State private var isDragging: Bool = false
     @State private var dragX: CGFloat = 0
     @State private var hoveredTab: Int = 0
+    private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
+    private let mediumHaptic = UIImpactFeedbackGenerator(style: .medium)
 
     private let items: [(tag: Int, title: String, icon: String)] = [
         (0, "Home", "house.fill"),
@@ -161,7 +163,7 @@ struct FloatingLiquidTabBar: View {
                             hoveredTab = idx
                         } else if idx != hoveredTab {
                             hoveredTab = idx
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            lightHaptic.impactOccurred()
                         }
                         dragX = localX
                     }
@@ -174,7 +176,7 @@ struct FloatingLiquidTabBar: View {
                             isDragging = false
                         }
                         if changed {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            mediumHaptic.impactOccurred()
                         }
                     }
             )
