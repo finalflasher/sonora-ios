@@ -7,6 +7,7 @@ struct ContentView: View {
     @State private var selectedTab: Int = 0
     @State private var showNowPlaying: Bool = false
     @Namespace private var tabPillNS
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -25,8 +26,8 @@ struct ContentView: View {
                     .allowsHitTesting(selectedTab == 2)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(.easeInOut(duration: 0.22), value: selectedTab)
-            .background((library.oledBlackMode ? Color.black : Color(red: 0.035, green: 0.035, blue: 0.045)).ignoresSafeArea())
+            .animation(SonoraMotion.resolve(SonoraMotion.gentle, reduceMotion: reduceMotion), value: selectedTab)
+            .background(SonoraSurface.canvasBackground(oledBlack: library.oledBlackMode).ignoresSafeArea())
 
             // Floating Liquid Glass Stack: Swipeable MiniPlayer + 3-Tab Pill Bar
             VStack(spacing: 10) {
@@ -42,7 +43,7 @@ struct ContentView: View {
                     .padding(.horizontal, 38)
             }
             .padding(.bottom, 6)
-            .animation(.spring(response: 0.42, dampingFraction: 0.86), value: player.currentTrack?.id)
+            .animation(SonoraMotion.resolve(SonoraMotion.smooth, reduceMotion: reduceMotion), value: player.currentTrack?.id)
         }
         .fullScreenCover(isPresented: $showNowPlaying) {
             NowPlayingView()
@@ -216,11 +217,13 @@ struct SwipeableMiniPlayerBar: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
+                            .truncationMode(.tail)
 
                         Text(track.artist)
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.68))
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                 }
                 .id(track.id)
@@ -245,9 +248,11 @@ struct SwipeableMiniPlayerBar: View {
                             .contentTransition(.symbolEffect(.replace))
                             .font(.system(size: 19, weight: .bold))
                             .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
+                            .frame(width: SonoraMetrics.minTapTarget, height: SonoraMetrics.minTapTarget)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SonoraPressButtonStyle(pressedScale: 0.92))
+                    .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
                 }
 
                 Button {
@@ -258,9 +263,11 @@ struct SwipeableMiniPlayerBar: View {
                     Image(systemName: "forward.fill")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.9))
-                        .frame(width: 34, height: 34)
+                        .frame(width: SonoraMetrics.minTapTarget, height: SonoraMetrics.minTapTarget)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SonoraPressButtonStyle(pressedScale: 0.92))
+                .accessibilityLabel("Next Track")
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
@@ -369,6 +376,7 @@ struct TrackRowView: View {
                         .font(.body.weight(isCurrent ? .semibold : .regular))
                         .foregroundStyle(isCurrent ? accent : .white)
                         .lineLimit(1)
+                        .truncationMode(.tail)
 
                     if track.isExplicit {
                         Text("E")
@@ -403,6 +411,7 @@ struct TrackRowView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                         if !track.formattedDuration.isEmpty {
                             Text("• \(track.formattedDuration)")
                                 .font(.caption2)

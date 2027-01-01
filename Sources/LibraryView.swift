@@ -39,28 +39,31 @@ struct LibraryView: View {
                         )
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(player.accentColor)
+                            libraryIconTile("arrow.down.circle.fill", color: player.accentColor)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Downloads")
-                                    .font(.headline)
+                                    .font(.body.weight(.semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
                                 Text(downloadsRowSubtitle)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
                             }
-                            Spacer()
+                            .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+                            Spacer(minLength: 8)
                             if !library.downloadingIDs.isEmpty {
                                 ProgressView()
                                     .tint(player.accentColor)
                                     .scaleEffect(0.8)
                             } else if !library.downloadedIDs.isEmpty {
                                 Text("\(library.downloadedIDs.count)")
-                                    .font(.subheadline.weight(.semibold))
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(player.accentColor)
                             }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 2)
                     }
 
                     NavigationLink {
@@ -70,14 +73,21 @@ struct LibraryView: View {
                             emptyText: "Heart any track to save it to Favorites (and sync with YT Music)."
                         )
                     } label: {
-                        HStack {
-                            Label("Favorites", systemImage: "heart.fill")
-                            Spacer()
+                        HStack(spacing: 12) {
+                            libraryIconTile("heart.fill", color: .pink)
+                            Text("Favorites")
+                                .font(.body.weight(.medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+                            Spacer(minLength: 8)
                             if !library.favoriteIDs.isEmpty {
                                 Text("\(library.favoriteIDs.count)")
+                                    .font(.subheadline.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        .padding(.vertical, 2)
                     }
 
                     NavigationLink {
@@ -87,7 +97,21 @@ struct LibraryView: View {
                             emptyText: "Songs you save or favorite will appear here."
                         )
                     } label: {
-                        Label("Songs", systemImage: "music.note")
+                        HStack(spacing: 12) {
+                            libraryIconTile("music.note", color: .indigo)
+                            Text("Songs")
+                                .font(.body.weight(.medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+                            Spacer(minLength: 8)
+                            if !library.savedTracks.isEmpty {
+                                Text("\(library.savedTracks.count)")
+                                    .font(.subheadline.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
                 }
 
@@ -102,12 +126,14 @@ struct LibraryView: View {
                                         .frame(width: 44, height: 44)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.title)
-                                            .font(.subheadline.weight(.medium))
+                                            .font(.body.weight(.medium))
                                             .lineLimit(1)
+                                            .truncationMode(.tail)
                                         Text(item.subtitle.isEmpty ? "YT Music Playlist" : item.subtitle)
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
+                                            .truncationMode(.tail)
                                     }
                                 }
                             }
@@ -122,12 +148,14 @@ struct LibraryView: View {
                                         .frame(width: 44, height: 44)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.title)
-                                            .font(.subheadline.weight(.medium))
+                                            .font(.body.weight(.medium))
                                             .lineLimit(1)
+                                            .truncationMode(.tail)
                                         Text(item.subtitle.isEmpty ? "YT Music Album" : item.subtitle)
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
+                                            .truncationMode(.tail)
                                     }
                                 }
                             }
@@ -144,16 +172,21 @@ struct LibraryView: View {
                                 emptyText: "Add songs to \"\(pl.name)\" from Search or Home."
                             )
                         } label: {
-                            HStack {
-                                Image(systemName: "music.note.list")
-                                    .foregroundStyle(player.accentColor)
-                                VStack(alignment: .leading) {
+                            HStack(spacing: 12) {
+                                libraryIconTile("music.note.list", color: player.accentColor)
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(pl.name)
+                                        .font(.body.weight(.medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
                                     Text("\(pl.trackIDs.count) songs")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
+                                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
                             }
+                            .padding(.vertical, 2)
                         }
                     }
                     .onDelete { offsets in
@@ -186,10 +219,10 @@ struct LibraryView: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background((library.oledBlackMode ? Color.black : Color(red: 0.035, green: 0.035, blue: 0.045)).ignoresSafeArea())
+            .background(SonoraSurface.canvasBackground(oledBlack: library.oledBlackMode).ignoresSafeArea())
             .overlay(ProgressiveTopBlurOverlay())
             .safeAreaInset(edge: .bottom) {
-                Color.clear.frame(height: 144)
+                Color.clear.frame(height: SonoraMetrics.bottomBarInset)
             }
             .navigationTitle("Library")
             .alert("New Playlist", isPresented: $showNewPlaylistAlert) {
@@ -222,6 +255,15 @@ struct LibraryView: View {
                 }
             }
         }
+    }
+
+    private func libraryIconTile(_ systemName: String, color: Color) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 32, height: 32)
+            .background(color.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
@@ -279,12 +321,11 @@ struct TrackCollectionDetailView: View {
                                 } label: {
                                     Label("Play", systemImage: "play.fill")
                                         .font(.subheadline.weight(.semibold))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 11)
+                                        .frame(maxWidth: .infinity, minHeight: SonoraMetrics.minTapTarget)
                                         .background(Color.white, in: Capsule())
                                         .foregroundStyle(.black)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(SonoraPressButtonStyle())
 
                                 Button {
                                     let shuffled = tracks.shuffled()
@@ -295,8 +336,7 @@ struct TrackCollectionDetailView: View {
                                 } label: {
                                     Label("Shuffle", systemImage: "shuffle")
                                         .font(.subheadline.weight(.semibold))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 11)
+                                        .frame(maxWidth: .infinity, minHeight: SonoraMetrics.minTapTarget)
                                         .background(.ultraThinMaterial, in: Capsule())
                                         .overlay(
                                             Capsule()
@@ -308,7 +348,7 @@ struct TrackCollectionDetailView: View {
                                         )
                                         .foregroundStyle(.white)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(SonoraPressButtonStyle())
 
                                 if !isDownloadsView {
                                 Button {
@@ -355,9 +395,9 @@ struct TrackCollectionDetailView: View {
                 }
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
-                .background((library.oledBlackMode ? Color.black : Color(red: 0.035, green: 0.035, blue: 0.045)).ignoresSafeArea())
+                .background(SonoraSurface.canvasBackground(oledBlack: library.oledBlackMode).ignoresSafeArea())
                 .safeAreaInset(edge: .bottom) {
-                    Color.clear.frame(height: 144)
+                    Color.clear.frame(height: SonoraMetrics.bottomBarInset)
                 }
             }
         }

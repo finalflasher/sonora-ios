@@ -12,9 +12,10 @@ struct SearchView: View {
     @State private var hasSubmitted: Bool = false
     @State private var suggestTask: Task<Void, Never>?
     @FocusState private var isSearchFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var canvasBg: Color {
-        library.oledBlackMode ? Color.black : Color(red: 0.035, green: 0.035, blue: 0.045)
+        SonoraSurface.canvasBackground(oledBlack: library.oledBlackMode)
     }
 
     var body: some View {
@@ -23,61 +24,80 @@ struct SearchView: View {
                 // Header
                 HStack {
                     Text("Search")
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
+                        .font(.largeTitle.weight(.bold))
                         .foregroundStyle(.white)
                     Spacer()
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, SonoraMetrics.pageMargin)
                 .padding(.top, 10)
 
-                // Circular Capsule Search Bar
+                // Capsule Search Bar + Animated Cancel Button
                 HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(isSearchFocused ? player.accentColor : .white.opacity(0.55))
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(isSearchFocused ? player.accentColor : .white.opacity(0.55))
 
-                    TextField(
-                        "",
-                        text: $query,
-                        prompt: Text("Songs, artists, or YouTube link")
-                            .foregroundStyle(.white.opacity(0.45))
-                    )
-                    .font(.system(size: 16, weight: .regular, design: .rounded))
-                    .foregroundStyle(.white)
-                    .tint(player.accentColor)
-                    .focused($isSearchFocused)
-                    .submitLabel(.search)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .onSubmit {
-                        runSearch()
-                    }
-                    .onChange(of: query) { _, newValue in
-                        handleQueryChanged(newValue)
-                    }
-
-                    if !query.isEmpty {
-                        Button {
-                            query = ""
-                            results = []
-                            suggestions = []
-                            hasSubmitted = false
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 17))
+                        TextField(
+                            "",
+                            text: $query,
+                            prompt: Text("Songs, artists, or YouTube link")
                                 .foregroundStyle(.white.opacity(0.45))
+                        )
+                        .font(.body)
+                        .foregroundStyle(.white)
+                        .tint(player.accentColor)
+                        .focused($isSearchFocused)
+                        .submitLabel(.search)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .onSubmit {
+                            runSearch()
                         }
-                        .buttonStyle(.plain)
+                        .onChange(of: query) { _, newValue in
+                            handleQueryChanged(newValue)
+                        }
+
+                        if !query.isEmpty {
+                            Button {
+                                query = ""
+                                results = []
+                                suggestions = []
+                                hasSubmitted = false
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(.white.opacity(0.50))
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Clear search")
+                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                        }
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, query.isEmpty ? 16 : 8)
+                    .frame(minHeight: 46)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(isSearchFocused ? player.accentColor.opacity(0.55) : .white.opacity(0.14), lineWidth: 0.9)
+                    )
+
+                    if isSearchFocused {
+                        Button("Cancel") {
+                            isSearchFocused = false
+                        }
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(player.accentColor)
+                        .frame(minHeight: SonoraMetrics.minTapTarget)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
-                .padding(.horizontal, 16)
-                .frame(height: 46)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(
-                    Capsule()
-                        .stroke(isSearchFocused ? player.accentColor.opacity(0.55) : .white.opacity(0.14), lineWidth: 0.9)
-                )
-                .padding(.horizontal, 16)
+                .padding(.horizontal, SonoraMetrics.pageMargin)
+                .animation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion), value: isSearchFocused)
+                .animation(SonoraMotion.resolve(SonoraMotion.gentle, reduceMotion: reduceMotion), value: query.isEmpty)
 
                 // Circular Capsule Filter Pills
                 HStack(spacing: 8) {
@@ -110,7 +130,7 @@ struct SearchView: View {
                     }
                     Spacer()
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, SonoraMetrics.pageMargin)
 
                 // Body: Live Suggestions -> Loading -> Results -> Recent Searches -> Empty State
                 if !suggestions.isEmpty && !hasSubmitted {
@@ -128,11 +148,13 @@ struct SearchView: View {
                                                 .font(.system(size: 14, weight: .medium))
                                                 .foregroundStyle(.white.opacity(0.45))
                                             Text(item)
-                                                .font(.system(size: 16, weight: .regular, design: .rounded))
+                                                .font(.body)
                                                 .foregroundStyle(.white)
                                                 .lineLimit(1)
-                                            Spacer()
+                                                .truncationMode(.tail)
+                                            Spacer(minLength: 8)
                                         }
+                                        .frame(minHeight: SonoraMetrics.minTapTarget)
                                         .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
@@ -141,18 +163,19 @@ struct SearchView: View {
                                         query = item
                                     } label: {
                                         Image(systemName: "arrow.up.left")
-                                            .font(.system(size: 13, weight: .medium))
-                                            .foregroundStyle(.white.opacity(0.38))
-                                            .padding(6)
+                                            .font(.footnote.weight(.medium))
+                                            .foregroundStyle(.white.opacity(0.42))
+                                            .frame(width: 36, height: SonoraMetrics.minTapTarget)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel("Fill search with \(item)")
                                 }
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 12)
+                                .padding(.horizontal, SonoraMetrics.pageMargin)
 
                                 Divider()
                                     .overlay(.white.opacity(0.08))
-                                    .padding(.leading, 46)
+                                    .padding(.leading, SonoraMetrics.pageMargin + 26)
                             }
                         }
                         .padding(.bottom, 150)
@@ -184,9 +207,9 @@ struct SearchView: View {
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Recent Searches")
-                                .font(.system(size: 14, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.white.opacity(0.55))
-                                .padding(.horizontal, 18)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, SonoraMetrics.pageMargin)
                                 .padding(.top, 4)
 
                             ForEach(library.recentSearches, id: \.self) { recent in
@@ -197,22 +220,24 @@ struct SearchView: View {
                                 } label: {
                                     HStack(spacing: 12) {
                                         Image(systemName: "clock.arrow.circlepath")
-                                            .font(.system(size: 14))
+                                            .font(.subheadline)
                                             .foregroundStyle(.white.opacity(0.45))
                                         Text(recent)
-                                            .font(.system(size: 16, design: .rounded))
+                                            .font(.body)
                                             .foregroundStyle(.white)
-                                        Spacer()
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        Spacer(minLength: 8)
                                     }
-                                    .padding(.horizontal, 18)
-                                    .padding(.vertical, 11)
+                                    .padding(.horizontal, SonoraMetrics.pageMargin)
+                                    .frame(minHeight: SonoraMetrics.minTapTarget)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
 
                                 Divider()
                                     .overlay(.white.opacity(0.07))
-                                    .padding(.leading, 46)
+                                    .padding(.leading, SonoraMetrics.pageMargin + 26)
                             }
                         }
                         .padding(.bottom, 150)

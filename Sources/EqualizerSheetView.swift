@@ -4,6 +4,7 @@ struct EqualizerSheetView: View {
     @EnvironmentObject var player: AudioPlayerManager
     @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let bandLabels = ["32", "64", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"]
     private var accent: Color { player.accentColor }
@@ -21,10 +22,13 @@ struct EqualizerSheetView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
-                        Spacer()
+                            .truncationMode(.tail)
+                            .layoutPriority(1)
+                        Spacer(minLength: 8)
                         Text("Per-Device EQ")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -44,10 +48,12 @@ struct EqualizerSheetView: View {
                                     Text("Dolby Smart Limiter & Auto-Preamp")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.white)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                                 Text("Dynamic headroom & soft-knee peak limiting — zero speaker clipping at high EQ")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .tint(accent)
@@ -73,21 +79,24 @@ struct EqualizerSheetView: View {
                                 ForEach(EQPreset.allCases) { preset in
                                     let active = library.eqPreset == preset
                                     Button {
-                                        library.eqPreset = preset
-                                        if preset != .custom {
-                                            library.eqBandGains = preset.gains
+                                        withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
+                                            library.eqPreset = preset
+                                            if preset != .custom {
+                                                library.eqBandGains = preset.gains
+                                            }
                                         }
                                         player.applyDSPSettings()
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     } label: {
                                         Text(preset.rawValue)
                                             .font(.caption.weight(.semibold))
+                                            .lineLimit(1)
                                             .foregroundStyle(active ? .black : .white)
                                             .padding(.horizontal, 14)
                                             .padding(.vertical, 8)
                                             .background(active ? accent : Color.white.opacity(0.12), in: Capsule())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(SonoraPressButtonStyle())
                                 }
                             }
                         }
@@ -101,21 +110,30 @@ struct EqualizerSheetView: View {
                                 .foregroundStyle(.white)
                             Spacer()
                             Button("Reset") {
-                                library.resetCurrentDeviceEQProfile()
-                                library.slowedEnabled = false
-                                library.reverbEnabled = false
+                                withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
+                                    library.resetCurrentDeviceEQProfile()
+                                    library.slowedEnabled = false
+                                    library.reverbEnabled = false
+                                }
                                 player.applyDSPSettings()
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             }
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(accent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(accent.opacity(0.14), in: Capsule())
+                            .buttonStyle(SonoraPressButtonStyle())
                         }
 
-                        HStack(spacing: 6) {
+                        HStack(spacing: 4) {
                             ForEach(0..<10, id: \.self) { idx in
                                 VStack(spacing: 6) {
                                     Text(String(format: "%+.0f", library.eqBandGains[idx]))
-                                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
-                                        .foregroundStyle(.white.opacity(0.75))
+                                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.78))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.72)
 
                                     VerticalEQSlider(
                                         value: Binding(
@@ -132,8 +150,10 @@ struct EqualizerSheetView: View {
                                     .frame(height: 140)
 
                                     Text(bandLabels[idx])
-                                        .font(.system(size: 9, weight: .medium))
+                                        .font(.system(size: 9.5, weight: .medium))
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.72)
                                 }
                                 .frame(maxWidth: .infinity)
                             }
@@ -258,7 +278,9 @@ struct EqualizerSheetView: View {
                         }
                     }
                     .padding(16)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: SonoraMetrics.sheetCardRadius, style: .continuous))
+                    .animation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion), value: library.slowedEnabled)
+                    .animation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion), value: library.reverbEnabled)
 
                     // Sleep Timer
                     VStack(alignment: .leading, spacing: 10) {
@@ -294,9 +316,10 @@ struct EqualizerSheetView: View {
                     .padding(16)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
-                .padding(18)
+                .padding(SonoraMetrics.pageMargin)
             }
-            .background(library.oledBlackMode ? Color.black : Color(red: 0.05, green: 0.05, blue: 0.07))
+            .scrollBounceBehavior(.basedOnSize)
+            .background(SonoraSurface.sheetBackground(oledBlack: library.oledBlackMode).ignoresSafeArea())
             .navigationTitle("Audio Engine & EQ")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

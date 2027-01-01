@@ -8,6 +8,7 @@ struct NowPlayingView: View {
     @EnvironmentObject var player: AudioPlayerManager
     @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     enum BottomMode {
         case artwork
@@ -45,13 +46,20 @@ struct NowPlayingView: View {
                 .onTapGesture { dismiss() }
 
             if let track {
-                switch mode {
-                case .artwork:
-                    artworkSection(track: track)
-                case .lyrics:
-                    compactHeader(track: track)
-                    lyricsSection(track: track)
+                Group {
+                    switch mode {
+                    case .artwork:
+                        artworkSection(track: track)
+                            .transition(.opacity)
+                    case .lyrics:
+                        VStack(spacing: 0) {
+                            compactHeader(track: track)
+                            lyricsSection(track: track)
+                        }
+                        .transition(.opacity)
+                    }
                 }
+                .animation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion), value: mode)
 
                 // 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock (Lyrics • AirPlay • Visualizer)
                 SwipeableNowPlayingDock(
@@ -367,18 +375,20 @@ struct NowPlayingView: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(track.title)
-                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .font(.title3.weight(.bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
+                        .truncationMode(.tail)
 
                     Button {
                         showArtistSheet = true
                     } label: {
                         HStack(spacing: 4) {
                             Text(track.artist)
-                                .font(.system(size: 15, weight: .medium, design: .rounded))
+                                .font(.subheadline.weight(.medium))
                                 .foregroundStyle(accent.opacity(0.88))
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                             Image(systemName: "chevron.right")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.48))
@@ -408,10 +418,13 @@ struct NowPlayingView: View {
                             Circle()
                                 .stroke(isDisliked ? Color.red.opacity(0.75) : .white.opacity(0.14), lineWidth: isDisliked ? 1.1 : 0.6)
                         )
-                        .scaleEffect(isDisliked ? 1.06 : 1.0)
-                        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: isDisliked)
+                        .scaleEffect(isDisliked && !reduceMotion ? 1.06 : 1.0)
+                        .animation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion), value: isDisliked)
+                        .frame(width: 40, height: SonoraMetrics.minTapTarget)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SonoraPressButtonStyle(pressedScale: 0.92))
+                .accessibilityLabel(isDisliked ? "Remove Dislike" : "Dislike")
 
                 // Thumbs Up (Like) — clearly pressed/filled & glowing when liked
                 let isLiked = library.isFavorite(track.id)
@@ -433,10 +446,13 @@ struct NowPlayingView: View {
                                 .stroke(isLiked ? accent.opacity(0.82) : .white.opacity(0.14), lineWidth: isLiked ? 1.15 : 0.6)
                         )
                         .shadow(color: isLiked ? accent.opacity(0.45) : .clear, radius: 8)
-                        .scaleEffect(isLiked ? 1.08 : 1.0)
-                        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: isLiked)
+                        .scaleEffect(isLiked && !reduceMotion ? 1.08 : 1.0)
+                        .animation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion), value: isLiked)
+                        .frame(width: 40, height: SonoraMetrics.minTapTarget)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SonoraPressButtonStyle(pressedScale: 0.92))
+                .accessibilityLabel(isLiked ? "Unlike" : "Like")
 
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -448,8 +464,11 @@ struct NowPlayingView: View {
                         .frame(width: 34, height: 34)
                         .background(.ultraThinMaterial, in: Circle())
                         .overlay(Circle().stroke(.white.opacity(0.14), lineWidth: 0.6))
+                        .frame(width: 40, height: SonoraMetrics.minTapTarget)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SonoraPressButtonStyle(pressedScale: 0.92))
+                .accessibilityLabel("More Options")
             }
 
             // Live Download Progress Pill (% + Downloaded MB / Total MB)
@@ -551,12 +570,12 @@ struct NowPlayingView: View {
                     .foregroundStyle(.white.opacity(0.68))
             }
         }
-        .padding(.horizontal, 26)
+        .padding(.horizontal, SonoraMetrics.playerMargin)
 
         Spacer(minLength: 10)
 
         // Refined Minimalist Transport Controls
-        HStack(spacing: 52) {
+        HStack(spacing: 48) {
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 player.previousTrack()
@@ -564,9 +583,11 @@ struct NowPlayingView: View {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 28, weight: .medium))
                     .foregroundStyle(.white.opacity(0.92))
-                    .frame(width: 48, height: 48)
+                    .frame(width: 52, height: 52)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SonoraPressButtonStyle(pressedScale: 0.90))
+            .accessibilityLabel("Previous Track")
 
             Button {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -576,17 +597,20 @@ struct NowPlayingView: View {
                     ProgressView()
                         .tint(accent)
                         .scaleEffect(1.25)
-                        .frame(width: 60, height: 60)
+                        .frame(width: 64, height: 64)
                 } else {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .contentTransition(.symbolEffect(.replace))
                         .font(.system(size: 42, weight: .semibold))
                         .foregroundStyle(accent)
-                        .frame(width: 60, height: 60)
+                        .offset(x: player.isPlaying ? 0 : 2)
+                        .frame(width: 64, height: 64)
+                        .contentShape(Rectangle())
                         .shadow(color: accent.opacity(0.32), radius: 16, y: 4)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SonoraPressButtonStyle(pressedScale: 0.90))
+            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
 
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -595,9 +619,11 @@ struct NowPlayingView: View {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 28, weight: .medium))
                     .foregroundStyle(.white.opacity(0.92))
-                    .frame(width: 48, height: 48)
+                    .frame(width: 52, height: 52)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SonoraPressButtonStyle(pressedScale: 0.90))
+            .accessibilityLabel("Next Track")
         }
 
         // Direct Playback Mode Controls (Shuffle • Radio Mix • Repeat)
@@ -611,7 +637,7 @@ struct NowPlayingView: View {
                 Image(systemName: "shuffle")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(shuffleOn ? accent : .white.opacity(0.75))
-                    .frame(width: 44, height: 34)
+                    .frame(width: 48, height: 36)
                     .background {
                         Capsule()
                             .fill(.ultraThinMaterial)
@@ -622,7 +648,7 @@ struct NowPlayingView: View {
                             .stroke(shuffleOn ? accent.opacity(0.72) : .white.opacity(0.14), lineWidth: shuffleOn ? 1.0 : 0.6)
                     )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SonoraPressButtonStyle(pressedScale: 0.94))
             .accessibilityLabel("Shuffle")
 
             // Radio Mix
@@ -642,10 +668,11 @@ struct NowPlayingView: View {
                     }
                     Text("Radio Mix")
                         .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
                 }
                 .foregroundStyle(radioOn ? accent : .white.opacity(0.85))
-                .padding(.horizontal, 16)
-                .frame(height: 34)
+                .padding(.horizontal, 18)
+                .frame(height: 36)
                 .background {
                     Capsule()
                         .fill(.ultraThinMaterial)
@@ -656,7 +683,7 @@ struct NowPlayingView: View {
                         .stroke(radioOn ? accent.opacity(0.72) : .white.opacity(0.14), lineWidth: radioOn ? 1.0 : 0.6)
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SonoraPressButtonStyle(pressedScale: 0.94))
             .disabled(player.isLoadingRadioMix)
             .accessibilityLabel("Radio Mix")
 
@@ -670,7 +697,7 @@ struct NowPlayingView: View {
                 Image(systemName: repeatIcon)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(repeatOn ? accent : .white.opacity(0.75))
-                    .frame(width: 44, height: 34)
+                    .frame(width: 48, height: 36)
                     .background {
                         Capsule()
                             .fill(.ultraThinMaterial)
@@ -681,15 +708,18 @@ struct NowPlayingView: View {
                             .stroke(repeatOn ? accent.opacity(0.72) : .white.opacity(0.14), lineWidth: repeatOn ? 1.0 : 0.6)
                     )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SonoraPressButtonStyle(pressedScale: 0.94))
             .accessibilityLabel(player.repeatMode == .off ? "Repeat Off" : (player.repeatMode == .all ? "Repeat All" : "Repeat One"))
         }
+        .animation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion), value: player.isShuffleEnabled)
+        .animation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion), value: player.isRadioMixActive)
+        .animation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion), value: player.repeatMode)
         .padding(.top, 12)
 
         Spacer(minLength: 8)
 
         MinimalVolumeBar(accent: accent, hapticsEnabled: library.scrubHapticsEnabled)
-            .padding(.horizontal, 26)
+            .padding(.horizontal, SonoraMetrics.playerMargin)
 
         Spacer(minLength: 8)
     }
@@ -704,10 +734,12 @@ struct NowPlayingView: View {
                     .font(.headline)
                     .foregroundStyle(.white)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 Text(track.artist)
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.72))
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
 
             Spacer()
@@ -735,7 +767,7 @@ struct NowPlayingView: View {
                     .background(.ultraThinMaterial, in: Circle())
             }
         }
-        .padding(.horizontal, 22)
+        .padding(.horizontal, SonoraMetrics.playerMargin)
         .padding(.vertical, 8)
     }
 
@@ -901,10 +933,12 @@ struct NowPlayingView: View {
                                 .font(.subheadline.weight(idx == player.currentIndex ? .bold : .regular))
                                 .foregroundStyle(idx == player.currentIndex ? accent : .white)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                             Text(item.artist)
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.65))
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                         Spacer()
                         if idx == player.currentIndex {
@@ -1034,10 +1068,13 @@ struct SwipeableNowPlayingDock: View {
     let secondaryAccent: Color
     let onOpenVisualizer: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDraggingPill: Bool = false
     @State private var dragX: CGFloat = 0
     @State private var hoveredIdx: Int = -1
     @State private var lastHapticIdx: Int = -1
+
+    private var isLyricsOpen: Bool { mode == .lyrics }
 
     private var activeIndex: Int? {
         switch mode {
@@ -1047,19 +1084,23 @@ struct SwipeableNowPlayingDock: View {
     }
 
     var body: some View {
+        let dockAnim = SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)
+
         GeometryReader { geo in
             let pad: CGFloat = 5
             let innerW = max(1, geo.size.width - pad * 2)
-            let slotW = innerW / 3.0
+            let slotCount: Int = isLyricsOpen ? 2 : 3
+            let maxIdx: Int = slotCount - 1
+            let slotW = innerW / CGFloat(slotCount)
             let indicatorIdx: Int? = isDraggingPill
-                ? (hoveredIdx >= 0 ? hoveredIdx : activeIndex)
+                ? (hoveredIdx >= 0 ? min(hoveredIdx, maxIdx) : activeIndex)
                 : activeIndex
             let indicatorX: CGFloat = {
                 if isDraggingPill {
                     return pad + min(max(0, dragX - slotW / 2), innerW - slotW)
                 }
                 guard let idx = indicatorIdx else { return pad }
-                return pad + CGFloat(idx) * slotW
+                return pad + CGFloat(min(idx, maxIdx)) * slotW
             }()
 
             ZStack(alignment: .leading) {
@@ -1097,26 +1138,37 @@ struct SwipeableNowPlayingDock: View {
                         .animation(
                             isDraggingPill
                                 ? .interactiveSpring(response: 0.14, dampingFraction: 0.86)
-                                : .spring(response: 0.34, dampingFraction: 0.78),
+                                : dockAnim,
                             value: indicatorX
                         )
+                        .animation(dockAnim, value: slotW)
                         .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isDraggingPill)
                 }
 
                 HStack(spacing: 0) {
-                    dockIcon("quote.bubble", active: isDraggingPill ? hoveredIdx == 0 : mode == .lyrics)
+                    dockIcon("quote.bubble", active: isDraggingPill ? hoveredIdx == 0 : isLyricsOpen)
+                        .frame(width: slotW, height: geo.size.height)
+
                     AirPlayPickerButton(accentColor: accent)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(width: slotW, height: geo.size.height)
+
                     dockIcon("waveform.path", active: isDraggingPill ? hoveredIdx == 2 : visualizerActive)
+                        .frame(width: isLyricsOpen ? 0 : slotW, height: geo.size.height)
+                        .opacity(isLyricsOpen ? 0 : 1)
+                        .scaleEffect(isLyricsOpen && !reduceMotion ? 0.72 : 1.0)
+                        .clipped()
+                        .allowsHitTesting(!isLyricsOpen)
+                        .accessibilityHidden(isLyricsOpen)
                 }
                 .padding(.horizontal, pad)
+                .animation(dockAnim, value: isLyricsOpen)
             }
             .contentShape(Capsule())
             .highPriorityGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { val in
                         let localX = min(max(0, val.location.x - pad), innerW)
-                        let idx = min(2, max(0, Int(localX / slotW)))
+                        let idx = min(maxIdx, max(0, Int(localX / slotW)))
                         if abs(val.translation.width) > 6 || idx != 1 {
                             isDraggingPill = true
                             dragX = localX
@@ -1129,7 +1181,7 @@ struct SwipeableNowPlayingDock: View {
                     }
                     .onEnded { val in
                         let localX = min(max(0, val.location.x - pad), innerW)
-                        let idx = min(2, max(0, Int(localX / slotW)))
+                        let idx = min(maxIdx, max(0, Int(localX / slotW)))
                         let wasSwipe = abs(val.translation.width) > 12
                         isDraggingPill = false
                         hoveredIdx = -1
@@ -1138,11 +1190,13 @@ struct SwipeableNowPlayingDock: View {
 
                         switch idx {
                         case 0:
-                            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                            withAnimation(dockAnim) {
                                 mode = wasSwipe ? .lyrics : (mode == .lyrics ? .artwork : .lyrics)
                             }
                         case 2:
-                            onOpenVisualizer()
+                            if !isLyricsOpen {
+                                onOpenVisualizer()
+                            }
                         default:
                             break
                         }
@@ -1322,10 +1376,12 @@ private struct TrackActionsSheetView: View {
                             .font(.headline)
                             .foregroundStyle(.white)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                         Text(track.artist)
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.65))
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                     Spacer()
                     if let fileSize {
@@ -1384,18 +1440,20 @@ private struct TrackActionsSheetView: View {
                     .foregroundStyle(tint)
                     .frame(width: 24)
                 Text(title)
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.body.weight(.medium))
                     .foregroundStyle(tint == .red ? .red : .white)
-                Spacer()
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.28))
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .frame(minHeight: SonoraMetrics.minTapTarget)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SonoraPressButtonStyle())
     }
 }
 

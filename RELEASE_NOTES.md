@@ -1,5 +1,16 @@
 # Sonora iOS Release Notes
 
+## v3.2.7 (Build 30) — 2027-01-02
+- **Apple HIG Design System & Screen-by-Screen UI Polish (UI-Only, Zero Behaviour Changes)**:
+  - Added shared `SonoraDesignSystem.swift` tokens (`SonoraMetrics`, `SonoraSurface`, `SonoraMotion`, `SonoraPressButtonStyle`) unifying page margins (`20pt`), player grid margins (`24pt`), section spacing (`24pt`), carousel card sizes (`154pt` / `14pt` radius), minimum `44pt` tap targets, OLED/dark canvas surfaces, and Reduce Motion-aware spring curves.
+  - **Home**: Unified all horizontal carousels to `154pt` cards with `.viewAligned` snapping, Dynamic Type `.title2.weight(.bold)` section headers, tail-ellipsis truncation, and tactile press feedback.
+  - **Library**: Standardized `Downloads`, `Favorites`, `Songs`, and `Local Playlists` rows with `32×32` rounded Apple Music icon tiles, icon-aligned separators, monospaced right-aligned counts, tail truncation, and `44pt` Play/Shuffle tap targets.
+  - **Search**: Aligned header, capsule search bar, filter pills, suggestions, and recent searches to `20pt` margins, added an animated iOS `Cancel` button when focused, `44pt` row/clear targets, and tail-ellipsis truncation.
+  - **Settings & EQ**: Preserved the v3.2.5 native inset-grouped Settings layout 1-to-1 while hardening large Dynamic Type label wrapping/truncation; polished EQ 10-band dB/Hz label fitting, animated preset switches and Slowed/Reverb drawers, pill Reset button, and `.scrollBounceBehavior(.basedOnSize)`.
+  - **Now Playing & Sheets**: Aligned artwork, title row, scrub bar, volume bar, compact header, and bottom dock to a uniform `24pt` grid; optically centered `play.fill`; expanded title-row and MiniPlayer tap targets to `44pt`; added tail truncation and `44pt` rows in `TrackActionsSheetView` and `Queue`.
+- **Smooth Lyrics <-> Visualizer Dock Reflow Animation**:
+  - Opening the Lyrics panel (`mode == .lyrics`) smoothly fades, scales down, and collapses the Visualizer dock slot while Lyrics and AirPlay reflow smoothly to equal 50%/50% positions using an interruptible spring (`response: 0.30, dampingFraction: 0.84`, Reduce Motion fallback `.easeInOut(duration: 0.16)`), with hit-testing and gestures disabled while hidden; closing Lyrics smoothly restores the 3-slot dock with zero layout jump or rapid-toggle desync.
+
 ## v3.2.6 (Build 29) — 2027-01-02
 - **Persistent Playback Position & Resume on App Reopen**:
   - Added lightweight `sonora_playback_state.json` persistence saving current track metadata, position, queue, index, playing/paused state, repeat, shuffle, and radio mix state (throttled every 5s during playback + immediate atomic saves on pause, seek, track change, shuffle/repeat toggle, route change, interruption, background, and termination).

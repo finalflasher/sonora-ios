@@ -15,8 +15,8 @@ struct HomeView: View {
     @State private var showLogin: Bool = false
 
     private var appVersionDisplay: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.3.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "8"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.7"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "30"
         return "\(short) (Build \(build))"
     }
 
@@ -33,7 +33,7 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 26) {
+                LazyVStack(alignment: .leading, spacing: SonoraMetrics.sectionSpacing) {
                     // Minimalist Sign-in Pill
                     if !auth.isSignedIn {
                         Button {
@@ -59,37 +59,43 @@ struct HomeView: View {
                             .background(.white.opacity(0.06), in: Capsule())
                             .overlay(Capsule().stroke(.white.opacity(0.10), lineWidth: 0.6))
                         }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal)
+                        .buttonStyle(SonoraPressButtonStyle())
+                        .padding(.horizontal, SonoraMetrics.pageMargin)
                     }
 
                     // Recently Played Quick Grid
                     if !library.recentlyPlayed.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Jump Back In")
-                                .font(.title2.bold())
-                                .padding(.horizontal)
+                                .font(.title2.weight(.bold))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .padding(.horizontal, SonoraMetrics.pageMargin)
 
                             ScrollView(.horizontal, showsIndicators: false) {
-                                LazyHStack(spacing: 14) {
+                                LazyHStack(spacing: SonoraMetrics.cardSpacing) {
                                     ForEach(library.recentlyPlayed.prefix(12)) { track in
-                                        AlbumCardView(track: track, size: 150) {
+                                        AlbumCardView(track: track, size: SonoraMetrics.cardSize) {
                                             player.play(track: track, in: library.recentlyPlayed)
                                         }
                                     }
                                 }
-                                .padding(.horizontal)
+                                .scrollTargetLayout()
+                                .padding(.horizontal, SonoraMetrics.pageMargin)
                             }
+                            .scrollTargetBehavior(.viewAligned)
                         }
                     }
 
                     // Signed-In YouTube Music Likes
                     if !ytLikedSongs.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            HStack {
+                            HStack(alignment: .firstTextBaseline) {
                                 Text("Liked Songs")
-                                    .font(.system(size: 21, weight: .bold, design: .rounded))
-                                Spacer()
+                                    .font(.title2.weight(.bold))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 8)
                                 Button {
                                     if let first = ytLikedSongs.first {
                                         player.play(track: first, in: ytLikedSongs)
@@ -98,24 +104,26 @@ struct HomeView: View {
                                     Label("Play All", systemImage: "play.fill")
                                         .font(.caption.weight(.bold))
                                         .foregroundStyle(.black)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7)
                                         .background(Color.white, in: Capsule())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(SonoraPressButtonStyle())
                             }
-                            .padding(.horizontal)
+                            .padding(.horizontal, SonoraMetrics.pageMargin)
 
                             ScrollView(.horizontal, showsIndicators: false) {
-                                LazyHStack(spacing: 14) {
+                                LazyHStack(spacing: SonoraMetrics.cardSpacing) {
                                     ForEach(ytLikedSongs.prefix(18)) { track in
-                                        AlbumCardView(track: track, size: 156) {
+                                        AlbumCardView(track: track, size: SonoraMetrics.cardSize) {
                                             player.play(track: track, in: ytLikedSongs)
                                         }
                                     }
                                 }
-                                .padding(.horizontal)
+                                .scrollTargetLayout()
+                                .padding(.horizontal, SonoraMetrics.pageMargin)
                             }
+                            .scrollTargetBehavior(.viewAligned)
                         }
                     }
 
@@ -124,36 +132,46 @@ struct HomeView: View {
                     if !collections.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Playlists & Albums")
-                                .font(.system(size: 21, weight: .bold, design: .rounded))
-                            .padding(.horizontal)
+                                .font(.title2.weight(.bold))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .padding(.horizontal, SonoraMetrics.pageMargin)
 
                             ScrollView(.horizontal, showsIndicators: false) {
-                                LazyHStack(spacing: 14) {
+                                LazyHStack(spacing: SonoraMetrics.cardSpacing) {
                                     ForEach(collections.prefix(16)) { item in
                                         NavigationLink {
                                             YTCollectionDetailView(item: item)
                                         } label: {
                                             VStack(alignment: .leading, spacing: 6) {
-                                                ArtworkImageView(url: item.highResArtworkURL, cornerRadius: 14)
-                                                    .frame(width: 152, height: 152)
-                                                    .shadow(color: .black.opacity(0.38), radius: 8, y: 4)
+                                                ArtworkImageView(url: item.highResArtworkURL, cornerRadius: SonoraMetrics.cardRadius)
+                                                    .frame(width: SonoraMetrics.cardSize, height: SonoraMetrics.cardSize)
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: SonoraMetrics.cardRadius, style: .continuous)
+                                                            .stroke(.white.opacity(0.10), lineWidth: 0.6)
+                                                    )
+                                                    .shadow(color: .black.opacity(0.38), radius: 10, y: 5)
                                                 Text(item.title)
                                                     .font(.subheadline.weight(.semibold))
                                                     .foregroundStyle(.white)
                                                     .lineLimit(1)
-                                                    .frame(width: 152, alignment: .leading)
+                                                    .truncationMode(.tail)
+                                                    .frame(width: SonoraMetrics.cardSize, alignment: .leading)
                                                 Text(item.subtitle.isEmpty ? (item.isAlbum ? "Album" : "Playlist") : item.subtitle)
                                                     .font(.caption)
                                                     .foregroundStyle(.secondary)
                                                     .lineLimit(1)
-                                                    .frame(width: 152, alignment: .leading)
+                                                    .truncationMode(.tail)
+                                                    .frame(width: SonoraMetrics.cardSize, alignment: .leading)
                                             }
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(SonoraPressButtonStyle())
                                     }
                                 }
-                                .padding(.horizontal)
+                                .scrollTargetLayout()
+                                .padding(.horizontal, SonoraMetrics.pageMargin)
                             }
+                            .scrollTargetBehavior(.viewAligned)
                         }
                     }
 
@@ -191,19 +209,23 @@ struct HomeView: View {
                         ForEach(sections) { section in
                             VStack(alignment: .leading, spacing: 12) {
                                 Text(section.title)
-                                    .font(.system(size: 21, weight: .bold, design: .rounded))
-                                    .padding(.horizontal)
+                                    .font(.title2.weight(.bold))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .padding(.horizontal, SonoraMetrics.pageMargin)
 
                                 ScrollView(.horizontal, showsIndicators: false) {
-                                    LazyHStack(spacing: 14) {
+                                    LazyHStack(spacing: SonoraMetrics.cardSpacing) {
                                         ForEach(section.tracks) { track in
-                                            AlbumCardView(track: track, size: 156) {
+                                            AlbumCardView(track: track, size: SonoraMetrics.cardSize) {
                                                 player.play(track: track, in: section.tracks)
                                             }
                                         }
                                     }
-                                    .padding(.horizontal)
+                                    .scrollTargetLayout()
+                                    .padding(.horizontal, SonoraMetrics.pageMargin)
                                 }
+                                .scrollTargetBehavior(.viewAligned)
                             }
                         }
                     }
@@ -212,7 +234,7 @@ struct HomeView: View {
                 }
                 .padding(.top, 8)
             }
-            .background((library.oledBlackMode ? Color.black : Color(red: 0.035, green: 0.035, blue: 0.045)).ignoresSafeArea())
+            .background(SonoraSurface.canvasBackground(oledBlack: library.oledBlackMode).ignoresSafeArea())
             .overlay(ProgressiveTopBlurOverlay())
             .refreshable {
                 // Run in unstructured Task so releasing pull-to-refresh never cancels URLSession!
@@ -227,9 +249,10 @@ struct HomeView: View {
                         showEQ = true
                     } label: {
                         Image(systemName: "slider.vertical.3")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.9))
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.92))
                     }
+                    .accessibilityLabel("Audio Engine & EQ")
 
                     Button {
                         showSettings = true
@@ -238,6 +261,7 @@ struct HomeView: View {
                             .font(.title3)
                             .foregroundStyle(player.accentColor)
                     }
+                    .accessibilityLabel("Settings")
                 }
             }
             .sheet(isPresented: $showSettings) {
@@ -332,16 +356,18 @@ struct AlbumCardView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     .frame(width: size, alignment: .leading)
 
                 Text(track.artist)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     .frame(width: size, alignment: .leading)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SonoraPressButtonStyle())
         .contextMenu {
             TrackContextMenuItems(
                 track: track,
@@ -399,8 +425,8 @@ struct SettingsSheetView: View {
     @State private var showEQ = false
 
     private var appVersionDisplay: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.6"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "29"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.7"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "30"
         return "\(short) (Build \(build))"
     }
 
@@ -423,10 +449,14 @@ struct SettingsSheetView: View {
                             Text(auth.accountLabel)
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .truncationMode(.tail)
                             if auth.isSignedIn {
                                 Text("Two-Way Like & Library Sync active")
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .truncationMode(.tail)
                             }
                         }
                         .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
@@ -506,12 +536,16 @@ struct SettingsSheetView: View {
                             Text("10-Band EQ, Crossfade & Sleep Timer")
                                 .font(.body)
                                 .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .layoutPriority(1)
                                 .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
                             Spacer(minLength: 8)
                             Text(library.eqPreset.rawValue)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                             Image(systemName: "chevron.right")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.tertiary)
@@ -621,9 +655,14 @@ struct SettingsSheetView: View {
     private func settingsToggleRow(title: String, icon: String, color: Color, isOn: Binding<Bool>) -> some View {
         HStack(spacing: 12) {
             settingsIconTile(icon, color: color)
-            Toggle(title, isOn: isOn)
-                .tint(player.accentColor)
-                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+            Toggle(isOn: isOn) {
+                Text(title)
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .tint(player.accentColor)
+            .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
         }
     }
 
@@ -633,11 +672,14 @@ struct SettingsSheetView: View {
             Text(title)
                 .font(.body)
                 .foregroundStyle(.primary)
+                .layoutPriority(1)
                 .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
             Spacer(minLength: 8)
             Text(value)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .truncationMode(.tail)
                 .multilineTextAlignment(.trailing)
         }
     }
