@@ -1813,7 +1813,6 @@ final class YouTubeMusicService {
         var artistBrowseID: String?
         var albumBrowseID: String?
         var isTopicChannel = false
-        var isTopicChannel = false
 
         if let subDict = card["subtitle"] as? [String: Any],
            let runs = subDict["runs"] as? [[String: Any]] {
@@ -1931,6 +1930,7 @@ final class YouTubeMusicService {
         var durationSec: TimeInterval = 0
         var artistBrowseID: String?
         var albumBrowseID: String?
+        var isTopicChannel = false
 
         if flexCols.count > 1 {
             let runObjects = extractRunObjects(from: flexCols[1])
