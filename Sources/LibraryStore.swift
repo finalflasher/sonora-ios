@@ -78,7 +78,6 @@ final class LibraryStore: ObservableObject {
     @Published var activeAudioDeviceIcon: String = AudioOutputDescriptor.builtInDefault.iconName
     private(set) var deviceEQProfiles: [String: DeviceEQProfile] = [:]
     private var isApplyingDeviceProfile: Bool = false
-    @Published var dolbyLimiterEnabled: Bool = true { didSet { saveState() } }
     @Published var slowedEnabled: Bool = false { didSet { saveState() } }
     @Published var playbackSpeed: Double = 0.85 { didSet { saveState() } }
     @Published var reverbEnabled: Bool = false { didSet { saveState() } }
@@ -584,7 +583,7 @@ final class LibraryStore: ObservableObject {
             eqBandGains: eqBandGains,
             bassBoostAmount: bassBoostAmount,
             slowedReverbEnabled: slowedEnabled || reverbEnabled,
-            dolbyLimiterEnabled: dolbyLimiterEnabled,
+            dolbyLimiterEnabled: true,
             slowedEnabled: slowedEnabled,
             playbackSpeed: playbackSpeed,
             reverbEnabled: reverbEnabled,
@@ -660,7 +659,6 @@ final class LibraryStore: ObservableObject {
         eqPreset = initialProfile.preset
         eqBandGains = initialProfile.bandGains
         bassBoostAmount = initialProfile.bassBoostAmount
-        dolbyLimiterEnabled = state.dolbyLimiterEnabled ?? true
         slowedEnabled = state.slowedEnabled ?? (state.slowedReverbEnabled ?? false)
         playbackSpeed = state.playbackSpeed ?? 0.85
         reverbEnabled = state.reverbEnabled ?? (state.slowedReverbEnabled ?? false)

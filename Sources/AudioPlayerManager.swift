@@ -255,28 +255,17 @@ final class AudioPlayerManager: ObservableObject {
             if clamped > maxBoost { maxBoost = clamped }
         }
 
-        // Dolby / JamesDSP Smart Auto-Preamp + Dynamics Limiter:
+        // Dolby / JamesDSP Smart Auto-Preamp + Dynamics Limiter (always active):
         // Compensates peak EQ boost so raising all sliders NEVER distorts or clips iPhone speakers!
-        if lib.dolbyLimiterEnabled {
-            eq.globalGain = maxBoost > 0.5 ? (-maxBoost * 0.78) : 0
-            dynamicsLimiter.bypass = false
-        } else {
-            eq.globalGain = 0
-            dynamicsLimiter.bypass = true
-        }
+        eq.globalGain = maxBoost > 0.5 ? (-maxBoost * 0.78) : 0
+        dynamicsLimiter.bypass = false
 
         // Separate Slowed (Speed/Pitch) & Hall Reverb controls
         varispeed.rate = lib.slowedEnabled ? Float(max(0.65, min(1.25, lib.playbackSpeed))) : 1.0
         reverb.wetDryMix = lib.reverbEnabled ? Float(max(0, min(80, lib.reverbAmount))) : 0
 
-        let anyDSPActive = lib.dolbyLimiterEnabled
-            || lib.eqPreset != .flat
-            || lib.eqBandGains.contains { abs($0) > 0.1 }
-            || lib.bassBoostAmount > 0.1
-            || lib.slowedEnabled
-            || lib.reverbEnabled
-
-        if anyDSPActive && !isUsingEngine && !isVideoMode, let track = currentTrack {
+        // Dolby Smart Limiter & Auto-Preamp is always active -> route audio playback through AVAudioEngine
+        if !isUsingEngine && !isVideoMode, let track = currentTrack {
             activateEngineLiveForDSP(track: track)
         }
     }
@@ -807,52 +796,7 @@ final class AudioPlayerManager: ObservableObject {
             }
             guard !Task.isCancelled, self.playbackGeneration == gen else { return }
 
-            let hasCustomEQ = (library?.eqBandGains ?? []).contains { abs($0) > 0.1 }
-            let needsEngine = (library?.dolbyLimiterEnabled ?? true)
-                || (library?.eqPreset ?? .flat) != .flat
-                || hasCustomEQ
-                || (library?.bassBoostAmount ?? 0) > 0.1
-                || (library?.slowedEnabled ?? false) || (library?.reverbEnabled ?? false)
-
-            // Fastest path: instant native AVPlayer streaming (<0.4s start) with true dual-AVPlayer overlapping crossfade!
-            if !needsEngine {
-                if shouldCrossfade {
-                    // Pre-buffer candidate until .readyToPlay WHILE current song keeps playing at 100% volume!
-                    for (idx, cand) in candidates.enumerated() {
-                        guard !Task.isCancelled, self.playbackGeneration == gen else { return }
-                        if let (readyPlayer, readyItem) = await self.prepareReadyAVPlayer(url: cand.url, headers: cand.headers) {
-                            guard !Task.isCancelled, self.playbackGeneration == gen else {
-                                readyPlayer.pause()
-                                return
-                            }
-                            let rest = Array(candidates.dropFirst(idx + 1))
-                            self.currentResolvedStream = cand
-                            let outgoing = await self.detachActivePlayerForCrossfade()
-                            self.commitTrackMetadata(track)
-                            self.qualityBadge = cand.bitrateLabel
-                            AppLogger.shared.log(.stream, "Crossfade handoff [\(cand.sourceName)] -> \(cand.bitrateLabel)")
-                            self.attachPreparedAVPlayer(readyPlayer, item: readyItem, track: track, remainingCandidates: rest, initialVolume: outgoing != nil ? 0.0 : 1.0)
-                            if let out = outgoing {
-                                self.runEqualPowerCrossfade(outgoing: out, incomingAVPlayer: readyPlayer, incomingUsesEngine: false, duration: cf)
-                            }
-                            self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
-                            return
-                        }
-                    }
-                    if !Task.isCancelled, self.playbackGeneration == gen { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
-                    return
-                } else if let first = candidates.first {
-                    let rest = Array(candidates.dropFirst())
-                    self.currentResolvedStream = first
-                    self.qualityBadge = first.bitrateLabel
-                    AppLogger.shared.log(.stream, "Instant native stream [\(first.sourceName)] -> \(first.bitrateLabel)")
-                    self.beginFallbackAVPlayer(url: first.url, headers: first.headers, track: track, remainingCandidates: rest)
-                    self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
-                    return
-                }
-            }
-
-            // DSP path (10-Band EQ / Bass Boost / Slowed / Reverb): download verified M4A to temp cache while old track keeps playing
+            // Always-on Dolby Smart Limiter + Auto-Preamp & DSP path: download verified M4A to temp cache for AVAudioEngine (HLS-only falls back to AVPlayer below)
             let m4aList = candidates.filter { !$0.isHLS }
             for cand in m4aList {
                 guard !Task.isCancelled, self.playbackGeneration == gen else { return }

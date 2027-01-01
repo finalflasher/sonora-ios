@@ -1,5 +1,11 @@
 # Sonora iOS Release Notes
 
+## v3.2.3 (Build 26) — 2027-01-01
+- **Dolby Smart Limiter & Auto-Preamp Always Active**:
+  - Removed the "Dolby Smart Limiter & Auto-Preamp" toggle from Audio Engine & EQ so soft-knee peak limiting and automatic EQ headroom compensation are permanently active on every launch and device (ignoring any legacy persisted OFF flag in `sonora_library.json`).
+  - Simplified `AudioPlayerManager` playback routing so flat and custom EQ streams always route through `AVAudioEngine` with `dynamicsLimiter.bypass = false` (HLS-only streams retain automatic `AVPlayer` fallback).
+  - Retained v3.2.2 Per-Device EQ Profiles, live output route switching, and active-device badge intact.
+
 ## v3.2.2 (Build 25) — 2027-01-01
 - **Dolby Smart Limiter & Auto-Preamp Active by Default on Playback**:
   - Kept **Dolby Smart Limiter & Auto-Preamp** enabled (`true`) by default across `LibraryStore` and `EqualizerSheetView`, and explicitly initialized `dynamicsLimiter.bypass = false` in `AudioPlayerManager`.
