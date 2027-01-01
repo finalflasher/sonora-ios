@@ -34,6 +34,33 @@ struct EqualizerSheetView: View {
                             .stroke(.white.opacity(0.10), lineWidth: 0.7)
                     )
 
+                    // Dolby / JamesDSP Smart Engine Header Card
+                    VStack(spacing: 12) {
+                        Toggle(isOn: $library.dolbyLimiterEnabled) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "waveform.badge.magnifyingglass")
+                                        .foregroundStyle(accent)
+                                    Text("Dolby Smart Limiter & Auto-Preamp")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                }
+                                Text("Dynamic headroom & soft-knee peak limiting — zero speaker clipping at high EQ")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(accent)
+                        .onChange(of: library.dolbyLimiterEnabled) { _, _ in
+                            player.applyDSPSettings()
+                        }
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(library.dolbyLimiterEnabled ? accent.opacity(0.35) : .white.opacity(0.08), lineWidth: 0.8)
+                    )
 
                     // Smart EQ Presets
                     VStack(alignment: .leading, spacing: 10) {

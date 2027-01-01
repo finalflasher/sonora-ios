@@ -51,14 +51,12 @@ struct NowPlayingView: View {
                     lyricsSection(track: track)
                 }
 
-                // 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock (Lyrics • EQ • AirPlay • Visualizer)
+                // 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock (Lyrics • AirPlay • Visualizer)
                 SwipeableNowPlayingDock(
                     mode: $mode,
-                    eqActive: library.eqPreset != .flat || library.slowedEnabled || library.reverbEnabled || library.bassBoostAmount > 0,
                     visualizerActive: library.showAudioVisualizer,
                     accent: accent,
                     secondaryAccent: secondaryAccent,
-                    onOpenEQ: { showEQSheet = true },
                     onOpenVisualizer: { showVisualizerSheet = true }
                 )
                 .padding(.horizontal, 24)
@@ -426,48 +424,6 @@ struct NowPlayingView: View {
                 }
                 .buttonStyle(.plain)
 
-                // Download button with live circular progress ring & %
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    if library.isDownloaded(track.id) {
-                        library.removeDownload(track.id)
-                    } else {
-                        library.downloadTrack(track)
-                    }
-                } label: {
-                    Group {
-                        if library.downloadingIDs.contains(track.id) {
-                            let prog = library.downloadProgress[track.id]
-                            ZStack {
-                                Circle()
-                                    .stroke(.white.opacity(0.18), lineWidth: 2.2)
-                                    .padding(3)
-                                Circle()
-                                    .trim(from: 0, to: max(0.05, prog?.fraction ?? 0.05))
-                                    .stroke(accent, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                                    .rotationEffect(.degrees(-90))
-                                    .padding(3)
-                                    .animation(.easeOut(duration: 0.15), value: prog?.fraction ?? 0)
-                                Text("\(prog?.percentInt ?? 0)%")
-                                    .font(.system(size: 8.5, weight: .bold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(.white)
-                            }
-                        } else if library.isDownloaded(track.id) {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(accent)
-                        } else {
-                            Image(systemName: "arrow.down.circle")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    .frame(width: 34, height: 34)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().stroke(.white.opacity(0.14), lineWidth: 0.6))
-                }
-                .buttonStyle(.plain)
-
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     showMoreSheet = true
@@ -629,7 +585,94 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.plain)
         }
-        Spacer(minLength: 10)
+
+        // Direct Playback Mode Controls (Shuffle • Radio Mix • Repeat)
+        HStack(spacing: 12) {
+            // Shuffle
+            let shuffleOn = player.isShuffleEnabled
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.isShuffleEnabled.toggle()
+            } label: {
+                Image(systemName: "shuffle")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(shuffleOn ? accent : .white.opacity(0.75))
+                    .frame(width: 44, height: 34)
+                    .background {
+                        Capsule()
+                            .fill(.ultraThinMaterial)
+                            .overlay(Capsule().fill(shuffleOn ? accent.opacity(0.22) : Color.clear))
+                    }
+                    .overlay(
+                        Capsule()
+                            .stroke(shuffleOn ? accent.opacity(0.72) : .white.opacity(0.14), lineWidth: shuffleOn ? 1.0 : 0.6)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Shuffle")
+
+            // Radio Mix
+            let radioOn = player.isRadioMixActive
+            Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                player.startRadioMix()
+            } label: {
+                HStack(spacing: 6) {
+                    if player.isLoadingRadioMix {
+                        ProgressView()
+                            .tint(accent)
+                            .scaleEffect(0.72)
+                    } else {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    Text("Radio Mix")
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                }
+                .foregroundStyle(radioOn ? accent : .white.opacity(0.85))
+                .padding(.horizontal, 16)
+                .frame(height: 34)
+                .background {
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .overlay(Capsule().fill(radioOn ? accent.opacity(0.22) : Color.clear))
+                }
+                .overlay(
+                    Capsule()
+                        .stroke(radioOn ? accent.opacity(0.72) : .white.opacity(0.14), lineWidth: radioOn ? 1.0 : 0.6)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(player.isLoadingRadioMix)
+            .accessibilityLabel("Radio Mix")
+
+            // Repeat (off -> all -> one)
+            let repeatOn = player.repeatMode != .off
+            let repeatIcon = player.repeatMode == .one ? "repeat.1" : "repeat"
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.cycleRepeatMode()
+            } label: {
+                Image(systemName: repeatIcon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(repeatOn ? accent : .white.opacity(0.75))
+                    .frame(width: 44, height: 34)
+                    .background {
+                        Capsule()
+                            .fill(.ultraThinMaterial)
+                            .overlay(Capsule().fill(repeatOn ? accent.opacity(0.22) : Color.clear))
+                    }
+                    .overlay(
+                        Capsule()
+                            .stroke(repeatOn ? accent.opacity(0.72) : .white.opacity(0.14), lineWidth: repeatOn ? 1.0 : 0.6)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(player.repeatMode == .off ? "Repeat Off" : (player.repeatMode == .all ? "Repeat All" : "Repeat One"))
+        }
+        .padding(.top, 12)
+
+        Spacer(minLength: 8)
 
         MinimalVolumeBar(accent: accent, hapticsEnabled: library.scrubHapticsEnabled)
             .padding(.horizontal, 26)
@@ -968,15 +1011,13 @@ struct AirPlayPickerButton: UIViewRepresentable {
     }
 }
 
-/// 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock (Lyrics • EQ • AirPlay • Visualizer)
-/// Queue lives below the player (swipe up anywhere or tap Up Next) to keep the dock focused and minimal!
+/// 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock (Lyrics • AirPlay • Visualizer)
+/// EQ & Download live in the Track Options sheet (ellipsis) with zero duplication; Queue lives below (Up Next).
 struct SwipeableNowPlayingDock: View {
     @Binding var mode: NowPlayingView.BottomMode
-    let eqActive: Bool
     let visualizerActive: Bool
     let accent: Color
     let secondaryAccent: Color
-    let onOpenEQ: () -> Void
     let onOpenVisualizer: () -> Void
 
     @State private var isDraggingPill: Bool = false
@@ -987,7 +1028,7 @@ struct SwipeableNowPlayingDock: View {
     private var activeIndex: Int? {
         switch mode {
         case .lyrics: return 0
-        case .artwork: return eqActive ? 1 : nil
+        case .artwork: return nil
         }
     }
 
@@ -995,7 +1036,7 @@ struct SwipeableNowPlayingDock: View {
         GeometryReader { geo in
             let pad: CGFloat = 5
             let innerW = max(1, geo.size.width - pad * 2)
-            let slotW = innerW / 4.0
+            let slotW = innerW / 3.0
             let indicatorIdx: Int? = isDraggingPill
                 ? (hoveredIdx >= 0 ? hoveredIdx : activeIndex)
                 : activeIndex
@@ -1050,10 +1091,9 @@ struct SwipeableNowPlayingDock: View {
 
                 HStack(spacing: 0) {
                     dockIcon("quote.bubble", active: isDraggingPill ? hoveredIdx == 0 : mode == .lyrics)
-                    dockIcon("slider.vertical.3", active: isDraggingPill ? hoveredIdx == 1 : eqActive)
                     AirPlayPickerButton(accentColor: accent)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    dockIcon("waveform.path", active: isDraggingPill ? hoveredIdx == 3 : visualizerActive)
+                    dockIcon("waveform.path", active: isDraggingPill ? hoveredIdx == 2 : visualizerActive)
                 }
                 .padding(.horizontal, pad)
             }
@@ -1062,8 +1102,8 @@ struct SwipeableNowPlayingDock: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { val in
                         let localX = min(max(0, val.location.x - pad), innerW)
-                        let idx = min(3, max(0, Int(localX / slotW)))
-                        if abs(val.translation.width) > 6 || idx != 2 {
+                        let idx = min(2, max(0, Int(localX / slotW)))
+                        if abs(val.translation.width) > 6 || idx != 1 {
                             isDraggingPill = true
                             dragX = localX
                             if idx != lastHapticIdx {
@@ -1075,7 +1115,7 @@ struct SwipeableNowPlayingDock: View {
                     }
                     .onEnded { val in
                         let localX = min(max(0, val.location.x - pad), innerW)
-                        let idx = min(3, max(0, Int(localX / slotW)))
+                        let idx = min(2, max(0, Int(localX / slotW)))
                         let wasSwipe = abs(val.translation.width) > 12
                         isDraggingPill = false
                         hoveredIdx = -1
@@ -1087,9 +1127,7 @@ struct SwipeableNowPlayingDock: View {
                             withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
                                 mode = wasSwipe ? .lyrics : (mode == .lyrics ? .artwork : .lyrics)
                             }
-                        case 1:
-                            onOpenEQ()
-                        case 3:
+                        case 2:
                             onOpenVisualizer()
                         default:
                             break

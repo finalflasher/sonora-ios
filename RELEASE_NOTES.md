@@ -1,5 +1,14 @@
 # Sonora iOS Release Notes
 
+## v3.2.4 (Build 27) — 2027-01-02
+- **Dolby Smart Limiter & Auto-Preamp Toggle Restored (Default OFF)**:
+  - Restored the global "Dolby Smart Limiter & Auto-Preamp" toggle in Audio Engine & EQ with consistent default **OFF** (`dolbyLimiterEnabled = false`, `dynamicsLimiter.bypass = true`, zero auto-preamp when OFF, fast `AVPlayer` streaming path restored when all DSP is off).
+  - Added a safe one-time migration (`dolbyLimiterDefaultOffMigrated`) so existing v3.2.3 installs with forced `true` on disk start OFF once on v3.2.4 and preserve every future user ON/OFF choice. Toggling ON/OFF applies live mid-playback without track restart.
+- **Deduplicated Now Playing Controls**:
+  - Removed duplicate **Download** (title row) and **EQ** (bottom dock) buttons from Now Playing—both remain cleanly accessible from the Track Options (`...`) sheet, leaving a streamlined 3-slot Liquid Glass bottom dock (**Lyrics • AirPlay • Visualizer**) while keeping live download progress pills visible during active downloads.
+- **Direct Playback Mode Controls on Player**:
+  - Added **Shuffle**, **Radio Mix** (expands live radio queue from the current track via existing YouTube Music radio logic with active indicator), and **Repeat** (`Off -> Repeat All -> Repeat One` with `repeat` / `repeat.1` active tint) right below the transport controls in Liquid Glass style.
+
 ## v3.2.3 (Build 26) — 2027-01-01
 - **Dolby Smart Limiter & Auto-Preamp Always Active**:
   - Removed the "Dolby Smart Limiter & Auto-Preamp" toggle from Audio Engine & EQ so soft-knee peak limiting and automatic EQ headroom compensation are permanently active on every launch and device (ignoring any legacy persisted OFF flag in `sonora_library.json`).

@@ -17,6 +17,8 @@ final class AudioPlayerManager: ObservableObject {
     @Published var qualityBadge: String = "AAC"
     @Published var repeatMode: RepeatMode = .off
     @Published var isShuffleEnabled: Bool = false
+    @Published var isRadioMixActive: Bool = false
+    @Published var isLoadingRadioMix: Bool = false
     @Published var errorMessage: String?
 
     // Lyrics
@@ -205,7 +207,7 @@ final class AudioPlayerManager: ObservableObject {
         engine.attach(eq)
         engine.attach(dynamicsLimiter)
         configureDynamicsLimiter()
-        dynamicsLimiter.bypass = false
+        dynamicsLimiter.bypass = true
 
         reverb.loadFactoryPreset(.largeHall2)
         reverb.wetDryMix = 0
@@ -255,17 +257,27 @@ final class AudioPlayerManager: ObservableObject {
             if clamped > maxBoost { maxBoost = clamped }
         }
 
-        // Dolby / JamesDSP Smart Auto-Preamp + Dynamics Limiter (always active):
-        // Compensates peak EQ boost so raising all sliders NEVER distorts or clips iPhone speakers!
-        eq.globalGain = maxBoost > 0.5 ? (-maxBoost * 0.78) : 0
-        dynamicsLimiter.bypass = false
+        // Dolby / JamesDSP Smart Auto-Preamp + Dynamics Limiter (user-controlled, default OFF):
+        if lib.dolbyLimiterEnabled {
+            eq.globalGain = maxBoost > 0.5 ? (-maxBoost * 0.78) : 0
+            dynamicsLimiter.bypass = false
+        } else {
+            eq.globalGain = 0
+            dynamicsLimiter.bypass = true
+        }
 
         // Separate Slowed (Speed/Pitch) & Hall Reverb controls
         varispeed.rate = lib.slowedEnabled ? Float(max(0.65, min(1.25, lib.playbackSpeed))) : 1.0
         reverb.wetDryMix = lib.reverbEnabled ? Float(max(0, min(80, lib.reverbAmount))) : 0
 
-        // Dolby Smart Limiter & Auto-Preamp is always active -> route audio playback through AVAudioEngine
-        if !isUsingEngine && !isVideoMode, let track = currentTrack {
+        let anyDSPActive = lib.dolbyLimiterEnabled
+            || lib.eqPreset != .flat
+            || lib.eqBandGains.contains { abs($0) > 0.1 }
+            || lib.bassBoostAmount > 0.1
+            || lib.slowedEnabled
+            || lib.reverbEnabled
+
+        if anyDSPActive && !isUsingEngine && !isVideoMode, let track = currentTrack {
             activateEngineLiveForDSP(track: track)
         }
     }
@@ -418,7 +430,9 @@ final class AudioPlayerManager: ObservableObject {
             queue = [track]
             currentIndex = 0
         }
-        startPlayback(of: track, expandRadioIfNeeded: contextQueue == nil || (contextQueue?.count ?? 0) <= 1)
+        let willExpandRadio = contextQueue == nil || (contextQueue?.count ?? 0) <= 1
+        isRadioMixActive = false
+        startPlayback(of: track, expandRadioIfNeeded: willExpandRadio)
     }
 
     func playNext(_ track: Track) {
@@ -574,6 +588,7 @@ final class AudioPlayerManager: ObservableObject {
                     let fresh = radio.filter { !existing.contains($0.id) }
                     if !fresh.isEmpty {
                         self.queue.append(contentsOf: fresh)
+                        self.isRadioMixActive = true
                         self.currentIndex += 1
                         self.startPlayback(of: self.queue[self.currentIndex], expandRadioIfNeeded: false)
                     }
@@ -606,6 +621,31 @@ final class AudioPlayerManager: ObservableObject {
         case .off: repeatMode = .all
         case .all: repeatMode = .one
         case .one: repeatMode = .off
+        }
+    }
+
+    func startRadioMix() {
+        guard let cur = currentTrack, !isLoadingRadioMix else { return }
+        isLoadingRadioMix = true
+        let seedID = cur.id
+        Task {
+            let radio = await YouTubeMusicService.shared.fetchRadioQueue(
+                seedVideoID: seedID,
+                filterAI: library?.filterAICovers ?? true,
+                allowVideosAsAudio: library?.allowYouTubeVideosAsAudio ?? true
+            )
+            self.isLoadingRadioMix = false
+            guard self.currentTrack?.id == seedID else { return }
+            let existing = Set(self.queue.map(\.id))
+            let fresh = radio.filter { !existing.contains($0.id) }
+            if !fresh.isEmpty {
+                self.queue.append(contentsOf: fresh.prefix(20))
+                self.isRadioMixActive = true
+                self.precacheNextTrack()
+                AppLogger.shared.log(.info, "Radio Mix expanded with \(min(fresh.count, 20)) tracks from '\(cur.title)'")
+            } else if !radio.isEmpty {
+                self.isRadioMixActive = true
+            }
         }
     }
 
@@ -796,7 +836,51 @@ final class AudioPlayerManager: ObservableObject {
             }
             guard !Task.isCancelled, self.playbackGeneration == gen else { return }
 
-            // Always-on Dolby Smart Limiter + Auto-Preamp & DSP path: download verified M4A to temp cache for AVAudioEngine (HLS-only falls back to AVPlayer below)
+            let hasCustomEQ = (library?.eqBandGains ?? []).contains { abs($0) > 0.1 }
+            let needsEngine = (library?.dolbyLimiterEnabled ?? false)
+                || (library?.eqPreset ?? .flat) != .flat
+                || hasCustomEQ
+                || (library?.bassBoostAmount ?? 0) > 0.1
+                || (library?.slowedEnabled ?? false) || (library?.reverbEnabled ?? false)
+
+            // Fastest path: instant native AVPlayer streaming (<0.4s start) with true dual-AVPlayer overlapping crossfade when no DSP/limiter is active!
+            if !needsEngine {
+                if shouldCrossfade {
+                    for (idx, cand) in candidates.enumerated() {
+                        guard !Task.isCancelled, self.playbackGeneration == gen else { return }
+                        if let (readyPlayer, readyItem) = await self.prepareReadyAVPlayer(url: cand.url, headers: cand.headers) {
+                            guard !Task.isCancelled, self.playbackGeneration == gen else {
+                                readyPlayer.pause()
+                                return
+                            }
+                            let rest = Array(candidates.dropFirst(idx + 1))
+                            self.currentResolvedStream = cand
+                            let outgoing = await self.detachActivePlayerForCrossfade()
+                            self.commitTrackMetadata(track)
+                            self.qualityBadge = cand.bitrateLabel
+                            AppLogger.shared.log(.stream, "Crossfade handoff [\(cand.sourceName)] -> \(cand.bitrateLabel)")
+                            self.attachPreparedAVPlayer(readyPlayer, item: readyItem, track: track, remainingCandidates: rest, initialVolume: outgoing != nil ? 0.0 : 1.0)
+                            if let out = outgoing {
+                                self.runEqualPowerCrossfade(outgoing: out, incomingAVPlayer: readyPlayer, incomingUsesEngine: false, duration: cf)
+                            }
+                            self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
+                            return
+                        }
+                    }
+                    if !Task.isCancelled, self.playbackGeneration == gen { self.handleResolveFailure(for: track, wasCrossfade: shouldCrossfade) }
+                    return
+                } else if let first = candidates.first {
+                    let rest = Array(candidates.dropFirst())
+                    self.currentResolvedStream = first
+                    self.qualityBadge = first.bitrateLabel
+                    AppLogger.shared.log(.stream, "Instant native stream [\(first.sourceName)] -> \(first.bitrateLabel)")
+                    self.beginFallbackAVPlayer(url: first.url, headers: first.headers, track: track, remainingCandidates: rest)
+                    self.postStartTasks(track: track, expandRadio: expandRadioIfNeeded)
+                    return
+                }
+            }
+
+            // DSP path (Dolby Limiter / 10-Band EQ / Bass Boost / Slowed / Reverb): download verified M4A to temp cache while old track keeps playing
             let m4aList = candidates.filter { !$0.isHLS }
             for cand in m4aList {
                 guard !Task.isCancelled, self.playbackGeneration == gen else { return }
@@ -1039,6 +1123,7 @@ final class AudioPlayerManager: ObservableObject {
         let fresh = radio.filter { !existing.contains($0.id) }
         if !fresh.isEmpty {
             queue.append(contentsOf: fresh.prefix(15))
+            isRadioMixActive = true
         }
     }
 

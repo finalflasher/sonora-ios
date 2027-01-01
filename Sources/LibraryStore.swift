@@ -73,6 +73,7 @@ final class LibraryStore: ObservableObject {
     @Published var eqPreset: EQPreset = .flat { didSet { persistActiveDeviceEQIfUserDriven() } }
     @Published var eqBandGains: [Float] = EQPreset.flat.gains { didSet { persistActiveDeviceEQIfUserDriven() } }
     @Published var bassBoostAmount: Double = 0.0 { didSet { persistActiveDeviceEQIfUserDriven() } }
+    @Published var dolbyLimiterEnabled: Bool = false { didSet { saveState() } }
     @Published var activeAudioDeviceKey: String = AudioOutputDescriptor.builtInSpeakerKey
     @Published var activeAudioDeviceName: String = AudioOutputDescriptor.builtInDefault.displayName
     @Published var activeAudioDeviceIcon: String = AudioOutputDescriptor.builtInDefault.iconName
@@ -104,6 +105,7 @@ final class LibraryStore: ObservableObject {
         var bassBoostAmount: Double?
         var slowedReverbEnabled: Bool?
         var dolbyLimiterEnabled: Bool?
+        var dolbyLimiterDefaultOffMigrated: Bool?
         var slowedEnabled: Bool?
         var playbackSpeed: Double?
         var reverbEnabled: Bool?
@@ -583,7 +585,8 @@ final class LibraryStore: ObservableObject {
             eqBandGains: eqBandGains,
             bassBoostAmount: bassBoostAmount,
             slowedReverbEnabled: slowedEnabled || reverbEnabled,
-            dolbyLimiterEnabled: true,
+            dolbyLimiterEnabled: dolbyLimiterEnabled,
+            dolbyLimiterDefaultOffMigrated: true,
             slowedEnabled: slowedEnabled,
             playbackSpeed: playbackSpeed,
             reverbEnabled: reverbEnabled,
@@ -659,6 +662,14 @@ final class LibraryStore: ObservableObject {
         eqPreset = initialProfile.preset
         eqBandGains = initialProfile.bandGains
         bassBoostAmount = initialProfile.bassBoostAmount
+        if state.dolbyLimiterDefaultOffMigrated == true {
+            dolbyLimiterEnabled = state.dolbyLimiterEnabled ?? false
+        } else {
+            // One-time v3.2.4 migration: previous release forced dolbyLimiterEnabled: true on disk;
+            // reset existing installs to default OFF once, then respect future user choices.
+            dolbyLimiterEnabled = false
+            saveState()
+        }
         slowedEnabled = state.slowedEnabled ?? (state.slowedReverbEnabled ?? false)
         playbackSpeed = state.playbackSpeed ?? 0.85
         reverbEnabled = state.reverbEnabled ?? (state.slowedReverbEnabled ?? false)
