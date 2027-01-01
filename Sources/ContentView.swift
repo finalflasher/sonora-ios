@@ -33,7 +33,9 @@ struct ContentView: View {
             VStack(spacing: 10) {
                 if let track = player.currentTrack {
                     SwipeableMiniPlayerBar(track: track) {
-                        showNowPlaying = true
+                        withAnimation(SonoraMotion.resolve(SonoraMotion.smooth, reduceMotion: reduceMotion)) {
+                            showNowPlaying = true
+                        }
                     }
                     .padding(.horizontal, 14)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -44,12 +46,20 @@ struct ContentView: View {
             }
             .padding(.bottom, 6)
             .animation(SonoraMotion.resolve(SonoraMotion.smooth, reduceMotion: reduceMotion), value: player.currentTrack?.id)
-        }
-        .fullScreenCover(isPresented: $showNowPlaying) {
-            NowPlayingView()
+
+            if showNowPlaying {
+                NowPlayingView(onDismiss: {
+                    withAnimation(SonoraMotion.resolve(SonoraMotion.smooth, reduceMotion: reduceMotion)) {
+                        showNowPlaying = false
+                    }
+                })
                 .environmentObject(player)
                 .environmentObject(library)
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom))
+                .zIndex(10)
+            }
         }
+        .animation(SonoraMotion.resolve(SonoraMotion.smooth, reduceMotion: reduceMotion), value: showNowPlaying)
     }
 }
 

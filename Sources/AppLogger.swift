@@ -44,7 +44,7 @@ final class AppLogger: ObservableObject {
     }()
 
     private init() {
-        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.7"; let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "30"; log(.info, "Sonora v\(v) (Build \(b)) initialized")
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.8"; let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "31"; log(.info, "Sonora v\(v) (Build \(b)) initialized")
     }
 
     func log(_ level: LogLevel, _ message: String) {

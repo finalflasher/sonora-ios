@@ -13,6 +13,9 @@ enum SonoraMetrics {
     static let sheetCardRadius: CGFloat = 18
     static let minTapTarget: CGFloat = 44
     static let bottomBarInset: CGFloat = 144
+    static let badgeMinWidth: CGFloat = 74
+    static let badgeMinHeight: CGFloat = 22
+    static let badgeHorizontalPadding: CGFloat = 10
 }
 
 enum SonoraSurface {

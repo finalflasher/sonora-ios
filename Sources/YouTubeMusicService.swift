@@ -226,12 +226,6 @@ final class YouTubeMusicService {
         }
     }
 
-    private let aiSlopKeywords: [String] = [
-        "ai cover", "ai voice", "ai generated", "ai song", "ai version",
-        "voice clone", "suno ai", "udio", "rvc cover", "(ai)", "[ai]",
-        "ai music", "ai remix", "ai singer", "ai vocal", "ai parody"
-    ]
-
     private let nonAudioSongKeywords: [String] = [
         "full video", "official video", "music video", "video song", "lyrical video",
         "4k video", "hd video", "8k video", "official teaser", "teaser", "trailer",
@@ -243,8 +237,7 @@ final class YouTubeMusicService {
     ]
 
     func isLikelyAICover(_ track: Track) -> Bool {
-        let combined = "\(track.title) \(track.artist)".lowercased()
-        return aiSlopKeywords.contains { combined.contains($0) }
+        AISlopDetector.shared.evaluate(track: track).shouldSkip
     }
 
     func isPureAudioSong(_ track: Track, allowVideosAsAudio: Bool = false) -> Bool {
@@ -413,21 +406,105 @@ final class YouTubeMusicService {
             let (data, _) = try await session.data(for: req)
             let json = try JSONSerialization.jsonObject(with: data)
             let strictSongsOnly = !allowVideosAsAudio && filter == .songs
-            var tracks = parseTracksRecursively(from: json, songsOnly: strictSongsOnly)
+            var rawTracks = parseTracksRecursively(from: json, songsOnly: strictSongsOnly)
 
-            var seen = Set<String>()
-            tracks = tracks.filter { t in
-                guard !seen.contains(t.id) else { return false }
-                seen.insert(t.id)
-                guard isPureAudioSong(t, allowVideosAsAudio: allowVideosAsAudio) else { return false }
-                return !filterAI || !isLikelyAICover(t)
+            func dedupAndFilter(_ input: [Track]) -> [Track] {
+                var seen = Set<String>()
+                return input.filter { t in
+                    guard !seen.contains(t.id) else { return false }
+                    seen.insert(t.id)
+                    guard isPureAudioSong(t, allowVideosAsAudio: allowVideosAsAudio) else { return false }
+                    return !filterAI || !isLikelyAICover(t)
+                }
             }
-            AppLogger.record(.net, "Search '\(trimmed)' -> \(tracks.count) tracks")
-            return tracks
+
+            var tracks = dedupAndFilter(rawTracks)
+
+            // Targeted retrieval fallback ONLY when a multi-token query did not yield an exact
+            // studio Title + Artist match in the first page (zero extra latency on already-exact hits):
+            // 1) Fetch Top Results (.all) when in .songs mode to capture YT Music's Top Result card
+            //    (musicCardShelfRenderer), and/or
+            // 2) Fetch page 2 via nextContinuationData if available.
+            let queryTokenCount = SearchRelevanceRanker.tokenize(SearchRelevanceRanker.normalize(trimmed)).count
+            if queryTokenCount >= 2 && !SearchRelevanceRanker.hasExactStudioTitleArtistMatch(in: tracks, for: trimmed) {
+                let ctoken = extractFirstContinuationToken(from: json)
+                async let topCardTracks: [Track] = (filter == .songs)
+                    ? fetchSearchAuxiliary(query: trimmed, ctoken: nil, songsOnly: strictSongsOnly)
+                    : []
+                async let pageTwoTracks: [Track] = (ctoken != nil)
+                    ? fetchSearchAuxiliary(query: trimmed, ctoken: ctoken, songsOnly: strictSongsOnly)
+                    : []
+                let extra = await topCardTracks + pageTwoTracks
+                if !extra.isEmpty {
+                    rawTracks.append(contentsOf: extra)
+                    tracks = dedupAndFilter(rawTracks)
+                }
+            }
+
+            let ranked = SearchRelevanceRanker.rank(tracks: tracks, for: trimmed)
+            AppLogger.record(.net, "Search '\(trimmed)' -> \(ranked.count) tracks (ranked)")
+            return ranked
         } catch {
             AppLogger.record(.error, "Search failed: \(error.localizedDescription)")
             return []
         }
+    }
+
+    private func fetchSearchAuxiliary(query: String, ctoken: String?, songsOnly: Bool) async -> [Track] {
+        do {
+            var body: [String: Any] = ["context": webRemixContext]
+            let endpoint: String
+            if let ctoken, !ctoken.isEmpty {
+                let encoded = ctoken.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ctoken
+                endpoint = "search?ctoken=\(encoded)&continuation=\(encoded)&type=next"
+            } else {
+                body["query"] = query
+                endpoint = "search"
+            }
+            var req: URLRequest
+            if endpoint.contains("?") {
+                guard let url = URL(string: "https://music.youtube.com/youtubei/v1/\(endpoint)&prettyPrint=false") else { return [] }
+                req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.setValue("https://music.youtube.com", forHTTPHeaderField: "Origin")
+                req.setValue("https://music.youtube.com/", forHTTPHeaderField: "Referer")
+                req.setValue("1", forHTTPHeaderField: "X-Youtube-Client-Name")
+                req.setValue("1.20250101.01.00", forHTTPHeaderField: "X-Youtube-Client-Version")
+                req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+                attachAuthIfAvailable(to: &req)
+                req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            } else {
+                req = try webRemixRequest(endpoint: endpoint, body: body)
+            }
+            let (data, resp) = try await session.data(for: req)
+            guard (200..<300).contains((resp as? HTTPURLResponse)?.statusCode ?? -1) else { return [] }
+            let json = try JSONSerialization.jsonObject(with: data)
+            return parseTracksRecursively(from: json, songsOnly: songsOnly)
+        } catch {
+            return []
+        }
+    }
+
+    private func extractFirstContinuationToken(from node: Any) -> String? {
+        if let dict = node as? [String: Any] {
+            if let next = dict["nextContinuationData"] as? [String: Any],
+               let tok = next["continuation"] as? String, !tok.isEmpty {
+                return tok
+            }
+            for key in dict.keys.sorted() {
+                if let val = dict[key], let found = extractFirstContinuationToken(from: val) {
+                    return found
+                }
+            }
+        } else if let arr = node as? [Any] {
+            for elem in arr {
+                if let found = extractFirstContinuationToken(from: elem) {
+                    return found
+                }
+            }
+        }
+        return nil
     }
 
     // MARK: - Two-Way YT Music Like & Dislike Sync
@@ -797,7 +874,14 @@ final class YouTubeMusicService {
                     guard !seen.contains(t.id) else { return false }
                     seen.insert(t.id)
                     guard isPureAudioSong(t, allowVideosAsAudio: allowVideosAsAudio) else { return false }
-                    return !filterAI || !isLikelyAICover(t)
+                    if filterAI {
+                        let assessment = AISlopDetector.shared.evaluate(track: t)
+                        if assessment.shouldSkip {
+                            AppLogger.record(.info, "AI filter skipped radio candidate '\(t.title)' by \(t.artist) — \(assessment.summaryLine)")
+                            return false
+                        }
+                    }
+                    return true
                 }
                 if !tracks.isEmpty {
                     AppLogger.record(.net, "Radio queue [\(pid)] -> \(tracks.count) tracks")
@@ -809,6 +893,116 @@ final class YouTubeMusicService {
         }
         AppLogger.record(.warn, "Radio queue for \(seedVideoID) returned 0 tracks")
         return []
+    }
+
+    // MARK: - Non-Blocking Async AI-Slop Metadata Enrichment (Cached per VideoID & Artist)
+    func enrichTrackForAIFilter(track: Track) async -> TrackAIEnrichment? {
+        if let cached = AISlopDetector.shared.cachedEnrichment(for: track.id) {
+            return cached
+        }
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else { return nil }
+        let body: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": "IOS",
+                    "clientVersion": "20.10.4",
+                    "hl": "en",
+                    "gl": "IN"
+                ]
+            ],
+            "videoId": track.id
+        ]
+        do {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 7
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("5", forHTTPHeaderField: "X-YouTube-Client-Name")
+            req.setValue("20.10.4", forHTTPHeaderField: "X-YouTube-Client-Version")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (data, resp) = try await session.data(for: req)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let vd = root["videoDetails"] as? [String: Any] else { return nil }
+
+            let author = vd["author"] as? String
+            let desc = vd["shortDescription"] as? String
+            let keywords = (vd["keywords"] as? [String]) ?? []
+            let viewCount = (vd["viewCount"] as? String).flatMap { Int($0) } ?? (vd["viewCount"] as? Int)
+            let isTopicAuthor = (author ?? "").localizedCaseInsensitiveContains(" - Topic")
+                || (desc ?? "").localizedCaseInsensitiveContains("Auto-generated by YouTube")
+
+            var releaseYear: Int?
+            var labelOrDistributor: String?
+            if let desc {
+                for line in desc.components(separatedBy: .newlines) {
+                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.hasPrefix("Provided to YouTube by ") {
+                        labelOrDistributor = String(trimmed.dropFirst("Provided to YouTube by ".count))
+                    } else if trimmed.hasPrefix("℗ ") || trimmed.hasPrefix("Released on: ") {
+                        if labelOrDistributor == nil && trimmed.hasPrefix("℗ ") {
+                            labelOrDistributor = String(trimmed.dropFirst(2))
+                        }
+                        if releaseYear == nil, let y = Self.extractFourDigitYear(from: trimmed) {
+                            releaseYear = y
+                        }
+                    }
+                }
+            }
+
+            let microformat = (root["microformat"] as? [String: Any])?["playerMicroformatRenderer"] as? [String: Any]
+            if releaseYear == nil, let pubDate = microformat?["publishDate"] as? String {
+                releaseYear = Self.extractFourDigitYear(from: pubDate)
+            }
+            let mfStr = microformat.map { "\($0)".lowercased() } ?? ""
+            let isSynthetic = mfStr.contains("synthetic")
+                || mfStr.contains("altered")
+                || keywords.contains { $0.lowercased() == "ai generated" || $0.lowercased() == "synthetic content" }
+
+            let enrichment = TrackAIEnrichment(
+                videoID: track.id,
+                author: author,
+                description: desc,
+                keywords: keywords,
+                viewCount: viewCount,
+                releaseYear: releaseYear,
+                labelOrDistributor: labelOrDistributor,
+                isAlteredOrSyntheticContent: isSynthetic,
+                isTopicAuthor: isTopicAuthor
+            )
+            AISlopDetector.shared.storeEnrichment(enrichment)
+
+            // If micro-audience recent Topic upload and artist profile isn't cached yet, fetch lightweight artist release count
+            if isTopicAuthor, (viewCount ?? Int.max) < 15_000, (releaseYear ?? 0) >= 2025,
+               AISlopDetector.shared.cachedArtistProfile(for: track.artist) == nil {
+                await enrichArtistProfileIfNeeded(artist: track.artist)
+            }
+            return enrichment
+        } catch {
+            return nil
+        }
+    }
+
+    private func enrichArtistProfileIfNeeded(artist: String) async {
+        let normArtist = AISlopDetector.normalizeText(artist)
+        guard !normArtist.isEmpty, AISlopDetector.shared.cachedArtistProfile(for: artist) == nil else { return }
+        let results = await search(query: artist, filter: .songs, filterAI: false, allowVideosAsAudio: true)
+        let matching = results.filter { AISlopDetector.normalizeText($0.artist) == normArtist }
+        let latestYear = matching.compactMap { AISlopDetector.shared.cachedContext(for: $0).releaseYear }.max()
+            ?? Calendar.current.component(.year, from: Date())
+        AISlopDetector.shared.storeArtistProfile(ArtistReleaseProfile(
+            normalizedArtist: normArtist,
+            recentTrackCount: matching.count,
+            latestReleaseYear: latestYear
+        ))
+    }
+
+    private static func extractFourDigitYear(from text: String) -> Int? {
+        guard let rx = try? NSRegularExpression(pattern: #"\b(20[1-3]\d)\b"#) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        guard let match = rx.firstMatch(in: text, range: range),
+              let r = Range(match.range(at: 1), in: text) else { return nil }
+        return Int(text[r])
     }
 
     // MARK: - Single Track Metadata Lookup
@@ -1266,7 +1460,7 @@ final class YouTubeMusicService {
 
             var m4aCandidate: ResolvedStream?
             if let adaptive = streamingData["adaptiveFormats"] as? [[String: Any]] {
-                let m4aStreams = adaptive.compactMap { fmt -> (url: URL, bitrate: Int, itag: Int)? in
+                let m4aStreams = adaptive.compactMap { fmt -> (url: URL, bitrate: Int?, itag: Int, codec: String)? in
                     guard let mime = fmt["mimeType"] as? String,
                           mime.contains("audio/mp4"),
                           let urlStr = fmt["url"] as? String,
@@ -1274,23 +1468,27 @@ final class YouTubeMusicService {
                         return nil
                     }
                     let itag = (fmt["itag"] as? Int) ?? 0
-                    let bitrate = (fmt["averageBitrate"] as? Int) ?? (fmt["bitrate"] as? Int) ?? 128_000
-                    return (streamURL, bitrate, itag)
+                    let rawBitrate = (fmt["averageBitrate"] as? Int) ?? (fmt["bitrate"] as? Int)
+                    let bitrate = (rawBitrate ?? 0) > 0 ? rawBitrate : nil
+                    let codec = mime.lowercased().contains("opus") ? "Opus" : "AAC"
+                    return (streamURL, bitrate, itag, codec)
                 }.sorted { a, b in
                     if a.itag == 141 && b.itag != 141 { return true }
                     if b.itag == 141 && a.itag != 141 { return false }
-                    return a.bitrate > b.bitrate
+                    return (a.bitrate ?? 0) > (b.bitrate ?? 0)
                 }
 
                 if let best = m4aStreams.first {
-                    let kbps = max(64, best.bitrate / 1000)
-                    let label = (best.itag == 141 || kbps >= 240) ? "AAC \(kbps) HQ" : "AAC \(kbps) kbps"
+                    let kbps = best.bitrate.map { Int((Double($0) / 1000.0).rounded()) }
+                    let label = kbps.map { "\($0) kbps \(best.codec)" } ?? best.codec
                     m4aCandidate = ResolvedStream(
                         url: best.url,
                         bitrateLabel: label,
                         isHLS: false,
                         headers: playHeaders,
-                        sourceName: "\(name)-M4A"
+                        sourceName: "\(name)-M4A",
+                        bitrateKbps: kbps,
+                        codec: best.codec
                     )
                 }
             }
@@ -1333,21 +1531,23 @@ final class YouTubeMusicService {
                       let audioStreams = root["audioStreams"] as? [[String: Any]] else {
                     continue
                 }
-                let m4a = audioStreams.compactMap { s -> (URL, Int)? in
+                let m4a = audioStreams.compactMap { s -> (URL, Int?)? in
                     guard let mime = s["mimeType"] as? String,
                           mime.contains("mp4"),
                           let uStr = s["url"] as? String,
                           let u = URL(string: uStr) else { return nil }
-                    let br = (s["bitrate"] as? Int) ?? 128_000
+                    let rawBr = s["bitrate"] as? Int
+                    let br = (rawBr ?? 0) > 0 ? rawBr : nil
                     return (u, br)
-                }.sorted { $0.1 > $1.1 }
+                }.sorted { ($0.1 ?? 0) > ($1.1 ?? 0) }
 
                 if let best = m4a.first {
-                    let kbps = max(64, best.1 / 1000)
+                    let kbps = best.1.map { Int((Double($0) / 1000.0).rounded()) }
+                    let label = kbps.map { "\($0) kbps AAC" } ?? "AAC"
                     let ok = await probeStreamURL(best.0, headers: [:], isHLS: false)
                     if ok {
-                        AppLogger.record(.stream, "VERIFIED [Piped] -> AAC \(kbps) kbps")
-                        return ResolvedStream(url: best.0, bitrateLabel: "AAC \(kbps) kbps", isHLS: false, headers: [:], sourceName: "Piped-M4A")
+                        AppLogger.record(.stream, "VERIFIED [Piped] -> \(label)")
+                        return ResolvedStream(url: best.0, bitrateLabel: label, isHLS: false, headers: [:], sourceName: "Piped-M4A", bitrateKbps: kbps, codec: "AAC")
                     }
                 }
                 if let hlsStr = root["hls"] as? String, let hlsURL = URL(string: hlsStr) {
@@ -1374,18 +1574,20 @@ final class YouTubeMusicService {
                 guard (resp as? HTTPURLResponse)?.statusCode == 200,
                       let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let formats = root["adaptiveFormats"] as? [[String: Any]] else { continue }
-                let m4a = formats.compactMap { f -> (URL, Int)? in
+                let m4a = formats.compactMap { f -> (URL, Int?)? in
                     guard let type = f["type"] as? String, type.contains("audio/mp4"),
                           let uStr = f["url"] as? String, let u = URL(string: uStr) else { return nil }
-                    let br = Int((f["bitrate"] as? String) ?? "128000") ?? 128000
+                    let rawBr = (f["bitrate"] as? String).flatMap { Int($0) } ?? (f["bitrate"] as? Int)
+                    let br = (rawBr ?? 0) > 0 ? rawBr : nil
                     return (u, br)
-                }.sorted { $0.1 > $1.1 }
+                }.sorted { ($0.1 ?? 0) > ($1.1 ?? 0) }
                 if let best = m4a.first {
                     let ok = await probeStreamURL(best.0, headers: [:], isHLS: false)
                     if ok {
-                        let kbps = max(64, best.1 / 1000)
-                        AppLogger.record(.stream, "VERIFIED [Invidious] -> AAC \(kbps) kbps")
-                        return ResolvedStream(url: best.0, bitrateLabel: "AAC \(kbps) kbps", isHLS: false, headers: [:], sourceName: "Invidious-M4A")
+                        let kbps = best.1.map { Int((Double($0) / 1000.0).rounded()) }
+                        let label = kbps.map { "\($0) kbps AAC" } ?? "AAC"
+                        AppLogger.record(.stream, "VERIFIED [Invidious] -> \(label)")
+                        return ResolvedStream(url: best.0, bitrateLabel: label, isHLS: false, headers: [:], sourceName: "Invidious-M4A", bitrateKbps: kbps, codec: "AAC")
                     }
                 }
             } catch {}
@@ -1532,9 +1734,24 @@ final class YouTubeMusicService {
         return runs.compactMap { $0["text"] as? String }.joined()
     }
 
+    private static let deterministicJSONKeyPriority: [String] = [
+        "contents", "tabs", "tabRenderer", "content", "sectionListRenderer",
+        "musicCardShelfRenderer", "musicShelfRenderer", "musicCarouselShelfRenderer",
+        "items"
+    ]
+
     private func parseTracksRecursively(from node: Any, songsOnly: Bool = false) -> [Track] {
         var out: [Track] = []
         if let dict = node as? [String: Any] {
+            if let card = dict["musicCardShelfRenderer"] as? [String: Any] {
+                if let topTrack = parseCardShelfTopTrack(card, songsOnly: songsOnly) {
+                    out.append(topTrack)
+                }
+                if let contents = card["contents"] {
+                    out.append(contentsOf: parseTracksRecursively(from: contents, songsOnly: songsOnly))
+                }
+                return out
+            }
             if let item = dict["musicResponsiveListItemRenderer"] as? [String: Any],
                let track = parseResponsiveListItem(item, songsOnly: songsOnly) {
                 out.append(track)
@@ -1542,8 +1759,17 @@ final class YouTubeMusicService {
                       let track = parseTwoRowTrack(twoRow, songsOnly: songsOnly) {
                 out.append(track)
             } else {
-                for (_, val) in dict {
-                    out.append(contentsOf: parseTracksRecursively(from: val, songsOnly: songsOnly))
+                var visited = Set<String>()
+                for key in Self.deterministicJSONKeyPriority {
+                    if let val = dict[key] {
+                        visited.insert(key)
+                        out.append(contentsOf: parseTracksRecursively(from: val, songsOnly: songsOnly))
+                    }
+                }
+                for key in dict.keys.sorted() where !visited.contains(key) {
+                    if let val = dict[key] {
+                        out.append(contentsOf: parseTracksRecursively(from: val, songsOnly: songsOnly))
+                    }
                 }
             }
         } else if let arr = node as? [Any] {
@@ -1552,6 +1778,96 @@ final class YouTubeMusicService {
             }
         }
         return out
+    }
+
+    /// Parses YouTube Music's "Top result" card (`musicCardShelfRenderer`) when it represents a song/video.
+    private func parseCardShelfTopTrack(_ card: [String: Any], songsOnly: Bool) -> Track? {
+        var watchEndpoint: [String: Any]?
+        if let onTap = card["onTap"] as? [String: Any],
+           let watch = onTap["watchEndpoint"] as? [String: Any] {
+            watchEndpoint = watch
+        } else if let titleDict = card["title"] as? [String: Any],
+                  let runs = titleDict["runs"] as? [[String: Any]] {
+            for run in runs {
+                if let nav = run["navigationEndpoint"] as? [String: Any],
+                   let watch = nav["watchEndpoint"] as? [String: Any] {
+                    watchEndpoint = watch
+                    break
+                }
+            }
+        }
+        guard let watch = watchEndpoint,
+              let vid = watch["videoId"] as? String, vid.count == 11 else {
+            return nil
+        }
+        if songsOnly, let mvType = extractMusicVideoType(from: watch),
+           mvType != "MUSIC_VIDEO_TYPE_ATV" {
+            return nil
+        }
+        let title = extractTextFromRuns(card["title"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+
+        var artist = "Unknown Artist"
+        var album = ""
+        var durationSec: TimeInterval = 0
+        var artistBrowseID: String?
+        var albumBrowseID: String?
+        var isTopicChannel = false
+        var isTopicChannel = false
+
+        if let subDict = card["subtitle"] as? [String: Any],
+           let runs = subDict["runs"] as? [[String: Any]] {
+            var parts: [String] = []
+            for run in runs {
+                let rawText = (run["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let lowerText = rawText.lowercased()
+                if songsOnly && (rawText == "Video" || lowerText.hasSuffix("views") || lowerText == "episode" || lowerText == "podcast") {
+                    return nil
+                }
+                if rawText.isEmpty || rawText == "•" || rawText == "Song" || rawText == "Video"
+                    || lowerText.hasSuffix("plays") || lowerText.hasSuffix("views") {
+                    continue
+                }
+                if let nav = run["navigationEndpoint"] as? [String: Any],
+                   let browse = nav["browseEndpoint"] as? [String: Any],
+                   let bid = browse["browseId"] as? String {
+                    if bid.hasPrefix("UC") && artistBrowseID == nil {
+                        artistBrowseID = bid
+                    } else if bid.hasPrefix("MPREb_") && albumBrowseID == nil {
+                        albumBrowseID = bid
+                    }
+                }
+                if let sec = parseDurationString(rawText) {
+                    durationSec = sec
+                } else {
+                    parts.append(rawText)
+                }
+            }
+            if let first = parts.first {
+                isTopicChannel = first.localizedCaseInsensitiveContains(" - Topic")
+                artist = first.replacingOccurrences(of: " - Topic", with: "")
+            }
+            if parts.count >= 2 {
+                album = parts[1]
+            }
+        }
+
+        let thumbURL = extractThumbnailURL(from: card["thumbnail"])
+        let track = Track(
+            id: vid,
+            title: title,
+            artist: artist,
+            album: album,
+            durationSeconds: durationSec,
+            artworkURL: thumbURL,
+            artistBrowseID: artistBrowseID,
+            albumBrowseID: albumBrowseID
+        )
+        AISlopDetector.shared.registerContext(TrackAISignalsContext(
+            track: track,
+            isTopicChannel: isTopicChannel
+        ))
+        return track
     }
 
     private func extractMusicVideoType(from watchEndpoint: [String: Any]?) -> String? {
@@ -1646,6 +1962,7 @@ final class YouTubeMusicService {
             }
 
             if let first = nonDurationParts.first {
+                isTopicChannel = first.localizedCaseInsensitiveContains(" - Topic")
                 artist = first.replacingOccurrences(of: " - Topic", with: "")
             }
             if nonDurationParts.count >= 2 {
@@ -1660,7 +1977,7 @@ final class YouTubeMusicService {
             return "\(badges)".contains("MUSIC_EXPLICIT_BADGE")
         }()
 
-        return Track(
+        let track = Track(
             id: vid,
             title: title,
             artist: artist,
@@ -1671,6 +1988,11 @@ final class YouTubeMusicService {
             artistBrowseID: artistBrowseID,
             albumBrowseID: albumBrowseID
         )
+        AISlopDetector.shared.registerContext(TrackAISignalsContext(
+            track: track,
+            isTopicChannel: isTopicChannel
+        ))
+        return track
     }
 
     private func parsePlaylistPanelTracks(from node: Any) -> [Track] {
@@ -1688,22 +2010,53 @@ final class YouTubeMusicService {
                let vid = renderer["videoId"] as? String, vid.count == 11 {
                 let title = ((renderer["title"] as? [String: Any])?["runs"] as? [[String: Any]])?
                     .compactMap { $0["text"] as? String }.joined() ?? ""
-                let artist = ((renderer["longBylineText"] as? [String: Any])?["runs"] as? [[String: Any]])?
-                    .first?["text"] as? String ?? "Unknown Artist"
+                let bylineRuns = ((renderer["longBylineText"] as? [String: Any])?["runs"] as? [[String: Any]]) ?? []
+                let rawArtist = (bylineRuns.first?["text"] as? String) ?? "Unknown Artist"
+                let isTopicChannel = rawArtist.localizedCaseInsensitiveContains(" - Topic")
+                let cleanArtist = rawArtist.replacingOccurrences(of: " - Topic", with: "")
+
+                var artistBrowseID: String?
+                var albumName = ""
+                var albumBrowseID: String?
+                var releaseYear: Int?
+                for run in bylineRuns {
+                    let txt = (run["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let browse = ((run["navigationEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any])?["browseId"] as? String
+                    if let browse {
+                        if browse.hasPrefix("UC") && artistBrowseID == nil {
+                            artistBrowseID = browse
+                        } else if browse.hasPrefix("MPREb_") && albumBrowseID == nil {
+                            albumBrowseID = browse
+                            if albumName.isEmpty { albumName = txt }
+                        }
+                    } else if releaseYear == nil, txt.count == 4, let y = Int(txt), (1950...2035).contains(y) {
+                        releaseYear = y
+                    }
+                }
+
                 let durText = ((renderer["lengthText"] as? [String: Any])?["runs"] as? [[String: Any]])?
                     .compactMap { $0["text"] as? String }.joined() ?? ""
                 let thumbs = (renderer["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]]
                 let thumbURL = (thumbs?.last?["url"] as? String) ?? ""
 
                 if !title.isEmpty {
-                    out.append(Track(
+                    let track = Track(
                         id: vid,
                         title: title,
-                        artist: artist.replacingOccurrences(of: " - Topic", with: ""),
-                        album: "",
+                        artist: cleanArtist,
+                        album: albumName,
                         durationSeconds: parseDurationString(durText) ?? 0,
-                        artworkURL: thumbURL
+                        artworkURL: thumbURL,
+                        artistBrowseID: artistBrowseID,
+                        albumBrowseID: albumBrowseID
+                    )
+                    AISlopDetector.shared.registerContext(TrackAISignalsContext(
+                        track: track,
+                        isTopicChannel: isTopicChannel,
+                        releaseYear: releaseYear,
+                        channelName: rawArtist
                     ))
+                    out.append(track)
                 }
             } else {
                 for (_, val) in dict {

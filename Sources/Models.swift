@@ -240,12 +240,63 @@ enum SleepTimerOption: String, CaseIterable, Identifiable {
     }
 }
 
+struct AudioQualityInfo: Equatable, Sendable {
+    let bitrateKbps: Int?
+    let codec: String?
+
+    static let unknown = AudioQualityInfo(bitrateKbps: nil, codec: nil)
+
+    var isKnown: Bool {
+        (bitrateKbps ?? 0) > 0
+    }
+
+    var displayText: String {
+        if let kbps = bitrateKbps, kbps > 0 {
+            if let codec, !codec.isEmpty {
+                return "\(kbps) kbps \(codec)"
+            }
+            return "\(kbps) kbps"
+        }
+        return "—"
+    }
+
+    var accessibilityText: String {
+        if let kbps = bitrateKbps, kbps > 0 {
+            if let codec, !codec.isEmpty {
+                return "Audio quality, \(kbps) kilobits per second, \(codec)"
+            }
+            return "Audio quality, \(kbps) kilobits per second"
+        }
+        return "Audio quality, determining bitrate"
+    }
+}
+
 struct ResolvedStream {
     let url: URL
     let bitrateLabel: String
     let isHLS: Bool
     let headers: [String: String]
     let sourceName: String
+    let bitrateKbps: Int?
+    let codec: String?
+
+    init(
+        url: URL,
+        bitrateLabel: String,
+        isHLS: Bool,
+        headers: [String: String],
+        sourceName: String,
+        bitrateKbps: Int? = nil,
+        codec: String? = nil
+    ) {
+        self.url = url
+        self.bitrateLabel = bitrateLabel
+        self.isHLS = isHLS
+        self.headers = headers
+        self.sourceName = sourceName
+        self.bitrateKbps = bitrateKbps
+        self.codec = codec
+    }
 }
 
 struct PersistedPlaybackState: Codable, Sendable {

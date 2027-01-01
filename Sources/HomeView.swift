@@ -15,8 +15,8 @@ struct HomeView: View {
     @State private var showLogin: Bool = false
 
     private var appVersionDisplay: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.7"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "30"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.8"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "31"
         return "\(short) (Build \(build))"
     }
 
@@ -425,8 +425,8 @@ struct SettingsSheetView: View {
     @State private var showEQ = false
 
     private var appVersionDisplay: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.7"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "30"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.8"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "31"
         return "\(short) (Build \(build))"
     }
 
@@ -527,6 +527,9 @@ struct SettingsSheetView: View {
                         color: .purple,
                         isOn: $library.filterAICovers
                     )
+                    .onChange(of: library.filterAICovers) { _, enabled in
+                        player.handleFilterAICoversChanged(enabled: enabled)
+                    }
 
                     Button {
                         showEQ = true

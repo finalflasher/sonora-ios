@@ -9,6 +9,7 @@ struct NowPlayingView: View {
     @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var onDismiss: (() -> Void)? = nil
 
     enum BottomMode {
         case artwork
@@ -30,20 +31,78 @@ struct NowPlayingView: View {
     @State private var showArtistSheet: Bool = false
     @State private var showAlbumSheet: Bool = false
     @State private var dismissDragY: CGFloat = 0
+    @State private var isDismissDragging: Bool = false
+    @State private var lyricsAtTop: Bool = true
 
     private var accent: Color { player.accentColor }
+
+    private func performDismiss() {
+        if let onDismiss {
+            onDismiss()
+        } else {
+            dismiss()
+        }
+    }
+
+    private func pullDownGesture(minimumDistance: CGFloat, requireLyricsAtTop: Bool) -> some Gesture {
+        DragGesture(minimumDistance: minimumDistance, coordinateSpace: .global)
+            .onChanged { val in
+                guard !isDraggingSlider, !showVisualizerSheet else { return }
+                let dy = val.translation.height
+                let dx = val.translation.width
+                if !isDismissDragging {
+                    guard dy > 0 && abs(dy) > abs(dx) * 1.15 else { return }
+                    if requireLyricsAtTop && mode == .lyrics && !lyricsAtTop { return }
+                    isDismissDragging = true
+                }
+                dismissDragY = max(0, dy)
+            }
+            .onEnded { val in
+                guard !isDraggingSlider else { return }
+                let dy = val.translation.height
+                let dx = val.translation.width
+                let predictedY = val.predictedEndTranslation.height
+
+                if isDismissDragging {
+                    isDismissDragging = false
+                    if dy > 110 || predictedY > 260 {
+                        performDismiss()
+                    } else {
+                        withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
+                            dismissDragY = 0
+                        }
+                    }
+                } else if !requireLyricsAtTop || mode == .artwork {
+                    if dy < -60 && abs(dy) > abs(dx) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
+                            dismissDragY = 0
+                        }
+                        showQueueSheet = true
+                    } else if dismissDragY != 0 {
+                        withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
+                            dismissDragY = 0
+                        }
+                    }
+                }
+            }
+    }
     private var secondaryAccent: Color { player.secondaryAccentColor }
     private var track: Track? { player.currentTrack }
 
     var body: some View {
         VStack(spacing: 0) {
-            // Clean Apple Music Top Grabber (zero wasted top void, audio-only)
-            Capsule()
-                .fill(.white.opacity(0.32))
-                .frame(width: 38, height: 4.5)
-                .padding(.top, 8)
-                .padding(.bottom, 10)
-                .onTapGesture { dismiss() }
+            // Clean Apple Music Top Grabber (dedicated 1:1 pull-down handle even when lyrics are scrolled)
+            Color.clear
+                .frame(height: 28)
+                .overlay(
+                    Capsule()
+                        .fill(.white.opacity(0.34))
+                        .frame(width: 38, height: 4.5)
+                )
+                .contentShape(Rectangle())
+                .onTapGesture { performDismiss() }
+                .gesture(pullDownGesture(minimumDistance: 6, requireLyricsAtTop: false))
 
             if let track {
                 Group {
@@ -54,6 +113,8 @@ struct NowPlayingView: View {
                     case .lyrics:
                         VStack(spacing: 0) {
                             compactHeader(track: track)
+                                .contentShape(Rectangle())
+                                .gesture(pullDownGesture(minimumDistance: 8, requireLyricsAtTop: false))
                             lyricsSection(track: track)
                         }
                         .transition(.opacity)
@@ -99,42 +160,6 @@ struct NowPlayingView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .offset(y: dismissDragY)
-        .gesture(
-            DragGesture(minimumDistance: 24)
-                .onChanged { val in
-                    guard !isDraggingSlider else { return }
-                    if val.translation.height > 0 && abs(val.translation.height) > abs(val.translation.width) {
-                        dismissDragY = val.translation.height * 0.85
-                    }
-                }
-                .onEnded { val in
-                    guard !isDraggingSlider else { return }
-                    if val.translation.height > 110 {
-                        dismiss()
-                    } else if val.translation.height < -60 && abs(val.translation.height) > abs(val.translation.width) {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                            dismissDragY = 0
-                        }
-                        showQueueSheet = true
-                    } else {
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                            dismissDragY = 0
-                        }
-                    }
-                }
-        )
-        .onAppear {
-            player.visualizer.sensitivity = library.visualizerSensitivity
-            player.visualizer.smoothness = library.visualizerSmoothness
-        }
-        .onChange(of: library.visualizerSensitivity) { _, newVal in
-            player.visualizer.sensitivity = newVal
-        }
-        .onChange(of: library.visualizerSmoothness) { _, newVal in
-            player.visualizer.smoothness = newVal
-        }
         .background {
             BreathingMeshBackdrop(
                 artworkURL: track?.highResArtworkURL,
@@ -142,6 +167,33 @@ struct NowPlayingView: View {
                 bassLevel: player.bassLevel,
                 oledBlack: library.oledBlackMode
             )
+        }
+        .overlay {
+            Color.black
+                .opacity(showVisualizerSheet ? (library.oledBlackMode ? 0.34 : 0.38) : 0)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .animation(SonoraMotion.resolve(SonoraMotion.gentle, reduceMotion: reduceMotion), value: showVisualizerSheet)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: dismissDragY > 1 && !reduceMotion ? min(38, dismissDragY * 0.22) : 0, style: .continuous))
+        .offset(y: dismissDragY)
+        .simultaneousGesture(pullDownGesture(minimumDistance: 16, requireLyricsAtTop: true))
+        .onAppear {
+            dismissDragY = 0
+            isDismissDragging = false
+            player.visualizer.sensitivity = library.visualizerSensitivity
+            player.visualizer.smoothness = library.visualizerSmoothness
+        }
+        .onChange(of: mode) { _, newMode in
+            if newMode == .lyrics {
+                lyricsAtTop = true
+            }
+        }
+        .onChange(of: library.visualizerSensitivity) { _, newVal in
+            player.visualizer.sensitivity = newVal
+        }
+        .onChange(of: library.visualizerSmoothness) { _, newVal in
+            player.visualizer.smoothness = newVal
         }
         .sheet(isPresented: $showPlaylistPicker) {
             if let track {
@@ -168,7 +220,6 @@ struct NowPlayingView: View {
                     }
                 }
                 .presentationDetents([.height(fittedH)])
-                .presentationBackgroundInteraction(.enabled(upThrough: .height(fittedH)))
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
         }
@@ -538,36 +589,42 @@ struct NowPlayingView: View {
             )
             .frame(height: 22)
 
-            HStack {
+            HStack(spacing: 8) {
                 Text(formatTime(isDraggingSlider ? dragTime : player.currentTime))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 HStack(spacing: 6) {
-                    Text(player.qualityBadge)
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background(.ultraThinMaterial, in: Capsule())
+                    AudioQualityPill(
+                        quality: player.audioQuality,
+                        isLoading: player.isLoadingStream,
+                        accent: accent
+                    )
 
                     if player.sleepTimerOption != .off {
                         Image(systemName: "moon.zzz.fill")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.caption2.weight(.bold))
                             .foregroundStyle(accent)
-                            .padding(4)
+                            .frame(minWidth: SonoraMetrics.badgeMinHeight, minHeight: SonoraMetrics.badgeMinHeight)
                             .background(.ultraThinMaterial, in: Circle())
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(.white.opacity(0.14), lineWidth: 0.5)
+                            )
+                            .accessibilityLabel("Sleep timer active")
                     }
                 }
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 let remaining = max(0, maxDur - (isDraggingSlider ? dragTime : player.currentTime))
                 Text("-\(formatTime(remaining))")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
             }
         }
         .padding(.horizontal, SonoraMetrics.playerMargin)
@@ -783,6 +840,14 @@ struct NowPlayingView: View {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
                         LazyVStack(alignment: .leading, spacing: 22) {
+                            GeometryReader { topGeo in
+                                Color.clear.preference(
+                                    key: LyricsScrollTopOffsetKey.self,
+                                    value: topGeo.frame(in: .named("lyricsScroll")).minY
+                                )
+                            }
+                            .frame(height: 0)
+
                             ForEach(Array(player.syncedLyrics.enumerated()), id: \.element.id) { idx, line in
                                 let isActive = idx == activeIdx
                                 Text(line.text)
@@ -847,6 +912,13 @@ struct NowPlayingView: View {
                         .padding(.horizontal, 26)
                         .padding(.vertical, 36)
                     }
+                    .coordinateSpace(name: "lyricsScroll")
+                    .onPreferenceChange(LyricsScrollTopOffsetKey.self) { minY in
+                        let atTop = minY >= -8
+                        if lyricsAtTop != atTop {
+                            lyricsAtTop = atTop
+                        }
+                    }
                     .onChange(of: activeIdx) { _, newIdx in
                         if let i = newIdx, player.syncedLyrics.indices.contains(i) {
                             withAnimation(.easeInOut(duration: 0.35)) {
@@ -857,11 +929,28 @@ struct NowPlayingView: View {
                 }
             } else if let plain = player.plainLyrics, !plain.isEmpty {
                 ScrollView(showsIndicators: false) {
-                    Text(plain)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.88))
-                        .lineSpacing(8)
-                        .padding(26)
+                    VStack(alignment: .leading, spacing: 0) {
+                        GeometryReader { topGeo in
+                            Color.clear.preference(
+                                key: LyricsScrollTopOffsetKey.self,
+                                value: topGeo.frame(in: .named("lyricsScroll")).minY
+                            )
+                        }
+                        .frame(height: 0)
+
+                        Text(plain)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .lineSpacing(8)
+                            .padding(26)
+                    }
+                }
+                .coordinateSpace(name: "lyricsScroll")
+                .onPreferenceChange(LyricsScrollTopOffsetKey.self) { minY in
+                    let atTop = minY >= -8
+                    if lyricsAtTop != atTop {
+                        lyricsAtTop = atTop
+                    }
                 }
             } else {
                 Spacer()
@@ -1145,23 +1234,26 @@ struct SwipeableNowPlayingDock: View {
                         .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isDraggingPill)
                 }
 
-                HStack(spacing: 0) {
-                    dockIcon("quote.bubble", active: isDraggingPill ? hoveredIdx == 0 : isLyricsOpen)
-                        .frame(width: slotW, height: geo.size.height)
+                let threeSlotW = innerW / 3.0
 
-                    AirPlayPickerButton(accentColor: accent)
-                        .frame(width: slotW, height: geo.size.height)
+                dockIcon("quote.bubble", active: isDraggingPill ? hoveredIdx == 0 : isLyricsOpen)
+                    .frame(width: slotW, height: geo.size.height)
+                    .offset(x: pad)
+                    .animation(dockAnim, value: isLyricsOpen)
 
-                    dockIcon("waveform.path", active: isDraggingPill ? hoveredIdx == 2 : visualizerActive)
-                        .frame(width: isLyricsOpen ? 0 : slotW, height: geo.size.height)
-                        .opacity(isLyricsOpen ? 0 : 1)
-                        .scaleEffect(isLyricsOpen && !reduceMotion ? 0.72 : 1.0)
-                        .clipped()
-                        .allowsHitTesting(!isLyricsOpen)
-                        .accessibilityHidden(isLyricsOpen)
-                }
-                .padding(.horizontal, pad)
-                .animation(dockAnim, value: isLyricsOpen)
+                AirPlayPickerButton(accentColor: accent)
+                    .frame(width: slotW, height: geo.size.height)
+                    .offset(x: pad + slotW)
+                    .animation(dockAnim, value: isLyricsOpen)
+
+                dockIcon("waveform.path", active: isDraggingPill ? hoveredIdx == 2 : visualizerActive)
+                    .frame(width: threeSlotW, height: geo.size.height)
+                    .scaleEffect(isLyricsOpen && !reduceMotion ? 0.68 : 1.0)
+                    .opacity(isLyricsOpen ? 0 : 1)
+                    .offset(x: pad + threeSlotW * 2 + (isLyricsOpen && !reduceMotion ? 10 : 0))
+                    .allowsHitTesting(!isLyricsOpen)
+                    .accessibilityHidden(isLyricsOpen)
+                    .animation(dockAnim, value: isLyricsOpen)
             }
             .contentShape(Capsule())
             .highPriorityGesture(
@@ -1606,5 +1698,46 @@ private struct SheetContentHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         let next = nextValue()
         if next > 0 { value = next }
+    }
+}
+
+// MARK: - Live Audio Quality Indicator Pill
+private struct AudioQualityPill: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let quality: AudioQualityInfo
+    let isLoading: Bool
+    let accent: Color
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "waveform")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(quality.isKnown ? accent.opacity(0.92) : .white.opacity(0.45))
+
+            Text(quality.displayText)
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(quality.isKnown ? 0.90 : (isLoading ? 0.55 : 0.48)))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .contentTransition(reduceMotion ? .opacity : .numericText())
+        }
+        .padding(.horizontal, SonoraMetrics.badgeHorizontalPadding)
+        .padding(.vertical, 3)
+        .frame(minWidth: SonoraMetrics.badgeMinWidth, minHeight: SonoraMetrics.badgeMinHeight)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(.white.opacity(quality.isKnown ? 0.16 : 0.10), lineWidth: 0.5)
+        )
+        .animation(SonoraMotion.resolve(SonoraMotion.gentle, reduceMotion: reduceMotion), value: quality)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(quality.accessibilityText)
+    }
+}
+
+private struct LyricsScrollTopOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
     }
 }

@@ -118,7 +118,9 @@ final class JioSaavnService {
                     bitrateLabel: label,
                     isHLS: false,
                     headers: ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3_2 like Mac OS X) AppleWebKit/605.1.15"],
-                    sourceName: "JioSaavn-\(winner.kbps)"
+                    sourceName: "JioSaavn-\(winner.kbps)",
+                    bitrateKbps: winner.kbps,
+                    codec: "AAC"
                 )
             }
         } catch {
