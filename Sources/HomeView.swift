@@ -399,8 +399,8 @@ struct SettingsSheetView: View {
     @State private var showEQ = false
 
     private var appVersionDisplay: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.5"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "28"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.6"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "29"
         return "\(short) (Build \(build))"
     }
 

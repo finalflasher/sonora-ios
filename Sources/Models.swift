@@ -131,7 +131,7 @@ struct SponsorSegment: Identifiable, Hashable {
     let category: String
 }
 
-enum RepeatMode: String, Codable, CaseIterable {
+enum RepeatMode: String, Codable, CaseIterable, Sendable {
     case off
     case all
     case one
@@ -246,4 +246,19 @@ struct ResolvedStream {
     let isHLS: Bool
     let headers: [String: String]
     let sourceName: String
+}
+
+struct PersistedPlaybackState: Codable, Sendable {
+    var version: Int
+    var currentTrack: Track
+    var position: TimeInterval
+    var duration: TimeInterval
+    var queue: [Track]
+    var currentIndex: Int
+    var wasPlaying: Bool
+    var repeatMode: RepeatMode
+    var isShuffleEnabled: Bool
+    var isRadioMixActive: Bool
+    var radioTrackIDs: [String]? = nil
+    var savedAt: Date
 }

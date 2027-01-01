@@ -1,5 +1,16 @@
 # Sonora iOS Release Notes
 
+## v3.2.6 (Build 29) — 2027-01-02
+- **Persistent Playback Position & Resume on App Reopen**:
+  - Added lightweight `sonora_playback_state.json` persistence saving current track metadata, position, queue, index, playing/paused state, repeat, shuffle, and radio mix state (throttled every 5s during playback + immediate atomic saves on pause, seek, track change, shuffle/repeat toggle, route change, interruption, background, and termination).
+  - Reopening after close/kill immediately restores the track and exact position in the player/mini-player, resumes playing if it was playing (re-resolving expired streams with `readyToPlay` seek or opening offline downloads directly at the saved timestamp), or restores paused ready to play—with near-end advancement/clearing and zero impact on existing `sonora_library.json`.
+- **Radio Mix Reliability Fixes**:
+  - `startRadioMix()` now inserts fresh non-duplicate radio tracks immediately after the current track (instead of appending after the entire existing playlist) and precaches the next radio track without interrupting playback.
+  - Added `RD<videoId>` fallback alongside `RDAMVM<videoId>`, `enablePersistentPlaylistPanel`, HTTP status verification, and `playlistPanelVideoWrapperRenderer` primary-renderer parsing in `YouTubeMusicService.fetchRadioQueue`.
+  - Tracked real radio-added queue IDs (`radioTrackIDs`) so the Radio Mix button shows ON after app restart only when real upcoming radio tracks are queued and ready to play/continue (never a dead ON state on ordinary playlist tracks), made tapping while genuinely active cleanly toggle Radio Mix OFF (clearing upcoming radio tracks), ensured queue-end continues radio when Radio Mix is active even if Autoplay is off, and added transient failure feedback.
+- **Audio Engine Hardware Format-Change & Interruption Hardening**:
+  - Added minimal `AVAudioEngineConfigurationChange` handling to reinstall the `mainMixerNode` visualizer tap for updated hardware sample rates and restart `AVAudioEngine` only if playback was active (strictly preserving paused state), plus post-interruption `AVAudioSession` reactivation (`force: true`).
+
 ## v3.2.5 (Build 28) — 2027-01-02
 - **Content-Fitted Player Options & Live Visualizer Sheets**:
   - Replaced hardcoded `.height(410)` and `.height(340)` detents (plus trailing `Spacer` voids) with live measured content-height detents (`SheetContentHeightKey`) and `.scrollBounceBehavior(.basedOnSize)` so both sheets hug their exact content with zero bottom dead space while scrolling gracefully on compact screens or large Dynamic Type.

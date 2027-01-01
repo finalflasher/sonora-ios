@@ -770,32 +770,45 @@ final class YouTubeMusicService {
         }
     }
 
-    // MARK: - Autoplay Queue (RDAMVM<videoId>)
+    // MARK: - Autoplay / Radio Mix Queue (RDAMVM<videoId> with RD<videoId> fallback)
     func fetchRadioQueue(seedVideoID: String, filterAI: Bool = true, allowVideosAsAudio: Bool = true) async -> [Track] {
-        let body: [String: Any] = [
-            "context": webRemixContext,
-            "videoId": seedVideoID,
-            "playlistId": "RDAMVM\(seedVideoID)",
-            "isAudioOnly": true
-        ]
-        do {
-            let req = try webRemixRequest(endpoint: "next", body: body)
-            let (data, _) = try await session.data(for: req)
-            let json = try JSONSerialization.jsonObject(with: data)
-            var tracks = parsePlaylistPanelTracks(from: json)
-            var seen = Set<String>([seedVideoID])
-            tracks = tracks.filter { t in
-                guard !seen.contains(t.id) else { return false }
-                seen.insert(t.id)
-                guard isPureAudioSong(t, allowVideosAsAudio: allowVideosAsAudio) else { return false }
-                return !filterAI || !isLikelyAICover(t)
+        let playlistIDs = ["RDAMVM\(seedVideoID)", "RD\(seedVideoID)"]
+        for pid in playlistIDs {
+            let body: [String: Any] = [
+                "context": webRemixContext,
+                "videoId": seedVideoID,
+                "playlistId": pid,
+                "isAudioOnly": true,
+                "enablePersistentPlaylistPanel": true,
+                "tunerSettingValue": "AUTOMIX_SETTING_NORMAL"
+            ]
+            do {
+                let req = try webRemixRequest(endpoint: "next", body: body)
+                let (data, resp) = try await session.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+                guard (200..<300).contains(code) else {
+                    AppLogger.record(.warn, "Radio queue [\(pid)] HTTP \(code)")
+                    continue
+                }
+                let json = try JSONSerialization.jsonObject(with: data)
+                var tracks = parsePlaylistPanelTracks(from: json)
+                var seen = Set<String>([seedVideoID])
+                tracks = tracks.filter { t in
+                    guard !seen.contains(t.id) else { return false }
+                    seen.insert(t.id)
+                    guard isPureAudioSong(t, allowVideosAsAudio: allowVideosAsAudio) else { return false }
+                    return !filterAI || !isLikelyAICover(t)
+                }
+                if !tracks.isEmpty {
+                    AppLogger.record(.net, "Radio queue [\(pid)] -> \(tracks.count) tracks")
+                    return tracks
+                }
+            } catch {
+                AppLogger.record(.warn, "Radio queue [\(pid)] error: \(error.localizedDescription)")
             }
-            AppLogger.record(.net, "Autoplay queue for \(seedVideoID) -> \(tracks.count) tracks")
-            return tracks
-        } catch {
-            AppLogger.record(.warn, "Autoplay queue error: \(error.localizedDescription)")
-            return []
         }
+        AppLogger.record(.warn, "Radio queue for \(seedVideoID) returned 0 tracks")
+        return []
     }
 
     // MARK: - Single Track Metadata Lookup
@@ -1663,6 +1676,14 @@ final class YouTubeMusicService {
     private func parsePlaylistPanelTracks(from node: Any) -> [Track] {
         var out: [Track] = []
         if let dict = node as? [String: Any] {
+            if let wrapper = dict["playlistPanelVideoWrapperRenderer"] as? [String: Any] {
+                if let primary = wrapper["primaryRenderer"] {
+                    out.append(contentsOf: parsePlaylistPanelTracks(from: primary))
+                } else if let counterpart = wrapper["counterpart"] {
+                    out.append(contentsOf: parsePlaylistPanelTracks(from: counterpart))
+                }
+                return out
+            }
             if let renderer = dict["playlistPanelVideoRenderer"] as? [String: Any],
                let vid = renderer["videoId"] as? String, vid.count == 11 {
                 let title = ((renderer["title"] as? [String: Any])?["runs"] as? [[String: Any]])?
