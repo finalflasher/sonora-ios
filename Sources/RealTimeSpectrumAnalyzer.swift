@@ -57,10 +57,15 @@ final class VisualizerModel: ObservableObject {
                 frameQueue.removeFirst()
             }
             let nextSlice = frameQueue.removeFirst()
-            let gain = CGFloat(min(1.90, max(0.10, sensitivity)))
+            let gain = Double(min(1.90, max(0.10, sensitivity)))
             let n = min(currentTarget.count, nextSlice.count)
             for i in 0..<n {
-                currentTarget[i] = min(1.0, max(0.04, nextSlice[i] * gain))
+                // Soft-knee asymptotic compression: preserves quiet dynamics & sensitivity control,
+                // prevents flat-top clamping even at max sensitivity (1.90x), reserves ~8% top headroom.
+                let base = max(0.0, Double(nextSlice[i]) - 0.04)
+                let driven = base * gain
+                let compressed = 0.04 + 0.88 * tanh(driven * 1.18)
+                currentTarget[i] = CGFloat(min(0.92, max(0.04, compressed)))
             }
         } else if (now - lastSignalTime) > 0.65 {
             for i in 0..<currentTarget.count {
@@ -114,9 +119,13 @@ final class RealTimeFFTProcessor {
     private var imagIn: [Float]
     private var magnitudes: [Float]
     private var sampleRing: [Float]
+    private var windowedScratch: [Float]
+    private var rawDBScratch: [Float]
+    private var rawNormScratch: [CGFloat]
     private var samplesSinceLastHop: Int = 0
     private var ringFilled: Int = 0
-    private var runningFloor: Float = -38.0
+    private var runningFloor: Float = -42.0
+    private var runningPeak: Float = -8.0
     private let onFrames: ([[CGFloat]]) -> Void
 
     init(onFrames: @escaping ([[CGFloat]]) -> Void) {
@@ -128,6 +137,9 @@ final class RealTimeFFTProcessor {
         self.imagIn = [Float](repeating: 0, count: fftSize / 2)
         self.magnitudes = [Float](repeating: 0, count: fftSize / 2)
         self.sampleRing = [Float](repeating: 0, count: fftSize)
+        self.windowedScratch = [Float](repeating: 0, count: fftSize)
+        self.rawDBScratch = [Float](repeating: -60.0, count: bandCount)
+        self.rawNormScratch = [CGFloat](repeating: 0.04, count: bandCount)
     }
 
     deinit {
@@ -180,14 +192,13 @@ final class RealTimeFFTProcessor {
     }
 
     private func computeSingleFFTFrame(setup: FFTSetup, sr: Double) -> [CGFloat] {
-        var windowed = [Float](repeating: 0, count: fftSize)
-        vDSP_vmul(sampleRing, 1, window, 1, &windowed, 1, vDSP_Length(fftSize))
+        vDSP_vmul(sampleRing, 1, window, 1, &windowedScratch, 1, vDSP_Length(fftSize))
 
         let halfN = fftSize / 2
         realIn.withUnsafeMutableBufferPointer { rBuf in
             imagIn.withUnsafeMutableBufferPointer { iBuf in
                 var split = DSPSplitComplex(realp: rBuf.baseAddress!, imagp: iBuf.baseAddress!)
-                windowed.withUnsafeBufferPointer { wBuf in
+                windowedScratch.withUnsafeBufferPointer { wBuf in
                     wBuf.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: halfN) { cPtr in
                         vDSP_ctoz(cPtr, 2, &split, 1, vDSP_Length(halfN))
                     }
@@ -203,8 +214,8 @@ final class RealTimeFFTProcessor {
         let logMin = log10(minFreq)
         let logMax = log10(maxFreq)
 
-        var rawDB = [Float](repeating: -60.0, count: bandCount)
         var frameSumDB: Float = 0
+        var framePeakDB: Float = -60.0
 
         for b in 0..<bandCount {
             let f0 = pow(10.0, logMin + (logMax - logMin) * (Double(b) / Double(bandCount)))
@@ -220,42 +231,50 @@ final class RealTimeFFTProcessor {
                 if m > peak { peak = m }
             }
             let avg = sum / Float(max(1, hiBin - loBin + 1))
-            let energy = sqrt(peak * 0.72 + avg * 0.28) / Float(fftSize) * 18.0
+            let energy = sqrt(peak * 0.65 + avg * 0.35) / Float(fftSize) * 18.0
 
+            // Per-band pink-noise weighting: attenuate naturally heavy sub-bass/bass (32-220 Hz)
+            // so left-side bass bars retain dynamic contour instead of pinning to a flat top.
             let pos = Double(b) / Double(bandCount - 1)
-            let tiltBoost: Float
-            if pos < 0.28 {
-                tiltBoost = 0.92
+            let tiltWeight: Float
+            if pos < 0.30 {
+                tiltWeight = Float(0.38 + (pos / 0.30) * 0.34)       // 0.38 -> 0.72 (-8.4 dB to -2.9 dB)
             } else if pos < 0.68 {
-                tiltBoost = Float(1.10 + (pos - 0.28) * 1.4)
+                tiltWeight = Float(0.72 + ((pos - 0.30) / 0.38) * 0.53) // 0.72 -> 1.25
             } else {
-                tiltBoost = Float(1.66 + (pos - 0.68) * 2.6)
+                tiltWeight = Float(1.25 + ((pos - 0.68) / 0.32) * 0.70) // 1.25 -> 1.95
             }
 
-            let db = 20.0 * log10f(max(1e-6, energy * tiltBoost))
-            rawDB[b] = db
+            let db = 20.0 * log10f(max(1e-6, energy * tiltWeight))
+            rawDBScratch[b] = db
             frameSumDB += db
+            if db > framePeakDB { framePeakDB = db }
         }
 
-        // Stabilized adaptive floor
+        // Dual-envelope AGC: slow floor tracker + fast-attack / slow-release peak tracker with +5 dB headroom
         let meanDB = frameSumDB / Float(bandCount)
-        let targetFloor = max(-44.0, min(-22.0, meanDB - 8.5))
+        let targetFloor = max(-48.0, min(-26.0, meanDB - 10.0))
         runningFloor = runningFloor * 0.96 + targetFloor * 0.04
-        let ceiling: Float = runningFloor + 29.0
 
-        var rawNorm = [CGFloat](repeating: 0.04, count: bandCount)
+        let peakAlpha: Float = framePeakDB > runningPeak ? 0.18 : 0.015
+        runningPeak = runningPeak * (1.0 - peakAlpha) + max(-22.0, framePeakDB) * peakAlpha
+        let ceiling = max(runningFloor + 26.0, runningPeak + 5.0)
+        let span = max(24.0, ceiling - runningFloor)
+
         for b in 0..<bandCount {
-            let linear = max(0.0, min(1.0, (rawDB[b] - runningFloor) / max(10.0, ceiling - runningFloor)))
-            let expanded = pow(Double(linear), 1.50)
-            rawNorm[b] = CGFloat(max(0.04, min(1.0, expanded)))
+            let rel = Double(max(0.0, (rawDBScratch[b] - runningFloor) / span))
+            // Gentle lift for quiet passages + soft-knee rational compression (no hard 1.0 wall)
+            let lifted = pow(rel, 1.15)
+            let soft = lifted / (1.0 + 0.30 * lifted)
+            rawNormScratch[b] = CGFloat(max(0.04, min(0.95, 0.04 + soft * 0.92)))
         }
 
         // 3-tap spatial smoothing [0.22, 0.56, 0.22] for organic wave continuity
         var outBars = [CGFloat](repeating: 0.04, count: bandCount)
         for b in 0..<bandCount {
-            let left = b > 0 ? rawNorm[b - 1] : rawNorm[b]
-            let mid = rawNorm[b]
-            let right = b < bandCount - 1 ? rawNorm[b + 1] : rawNorm[b]
+            let left = b > 0 ? rawNormScratch[b - 1] : rawNormScratch[b]
+            let mid = rawNormScratch[b]
+            let right = b < bandCount - 1 ? rawNormScratch[b + 1] : rawNormScratch[b]
             outBars[b] = left * 0.22 + mid * 0.56 + right * 0.22
         }
         return outBars

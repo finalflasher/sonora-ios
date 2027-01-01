@@ -399,90 +399,199 @@ struct SettingsSheetView: View {
     @State private var showEQ = false
 
     private var appVersionDisplay: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.3.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "8"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.5"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "28"
         return "\(short) (Build \(build))"
     }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("YouTube Music Account") {
-                    HStack {
-                        Image(systemName: auth.isSignedIn ? "checkmark.seal.fill" : "person.crop.circle")
-                            .foregroundStyle(auth.isSignedIn ? .green : .secondary)
+            List {
+                // MARK: - YouTube Music Account
+                Section {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(auth.isSignedIn ? Color.green.opacity(0.18) : Color.secondary.opacity(0.16))
+                                .frame(width: 44, height: 44)
+                            Image(systemName: auth.isSignedIn ? "checkmark.seal.fill" : "person.crop.circle.fill")
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundStyle(auth.isSignedIn ? Color.green : Color.secondary)
+                        }
+
                         VStack(alignment: .leading, spacing: 2) {
                             Text(auth.accountLabel)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.primary)
                             if auth.isSignedIn {
                                 Text("Two-Way Like & Library Sync active")
-                                    .font(.caption)
+                                    .font(.footnote)
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
                     }
+                    .padding(.vertical, 4)
 
                     if auth.isSignedIn {
-                        Button("Sign Out", role: .destructive) {
+                        Button(role: .destructive) {
                             auth.signOut()
+                        } label: {
+                            HStack(spacing: 12) {
+                                settingsIconTile("rectangle.portrait.and.arrow.right", color: .red)
+                                Text("Sign Out")
+                                    .font(.body)
+                                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+                            }
                         }
                     } else {
                         Button {
                             showLogin = true
                         } label: {
-                            Label("Sign in to YouTube Music", systemImage: "arrow.right.circle.fill")
-                                .foregroundStyle(player.accentColor)
+                            HStack(spacing: 12) {
+                                settingsIconTile("arrow.right.circle.fill", color: player.accentColor)
+                                Text("Sign in to YouTube Music")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(player.accentColor)
+                                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
                     }
+                } header: {
+                    Text("YouTube Music Account")
                 }
 
-                Section("Audio & Streaming") {
-                    Toggle("Max Quality (320 kbps JioSaavn + YT)", isOn: $library.preferMaxQuality)
-                    Toggle("SponsorBlock Auto-Skip", isOn: $library.sponsorBlockEnabled)
-                    Toggle("Autoplay Queue", isOn: $library.autoplayEnabled)
-                    Toggle("Play YouTube Videos as Audio", isOn: $library.allowYouTubeVideosAsAudio)
-                    Toggle("Filter AI Covers & Voice Clones", isOn: $library.filterAICovers)
+                // MARK: - Audio & Streaming
+                Section {
+                    settingsToggleRow(
+                        title: "Max Quality (320 kbps JioSaavn + YT)",
+                        icon: "hifispeaker.fill",
+                        color: player.accentColor,
+                        isOn: $library.preferMaxQuality
+                    )
+                    settingsToggleRow(
+                        title: "SponsorBlock Auto-Skip",
+                        icon: "forward.end.alt.fill",
+                        color: .orange,
+                        isOn: $library.sponsorBlockEnabled
+                    )
+                    settingsToggleRow(
+                        title: "Autoplay Queue",
+                        icon: "infinity",
+                        color: .indigo,
+                        isOn: $library.autoplayEnabled
+                    )
+                    settingsToggleRow(
+                        title: "Play YouTube Videos as Audio",
+                        icon: "waveform",
+                        color: .red,
+                        isOn: $library.allowYouTubeVideosAsAudio
+                    )
+                    settingsToggleRow(
+                        title: "Filter AI Covers & Voice Clones",
+                        icon: "sparkles",
+                        color: .purple,
+                        isOn: $library.filterAICovers
+                    )
 
                     Button {
                         showEQ = true
                     } label: {
-                        HStack {
-                            Label("10-Band EQ, Crossfade & Sleep Timer", systemImage: "slider.vertical.3")
-                            Spacer()
+                        HStack(spacing: 12) {
+                            settingsIconTile("slider.vertical.3", color: .blue)
+                            Text("10-Band EQ, Crossfade & Sleep Timer")
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+                            Spacer(minLength: 8)
                             Text(library.eqPreset.rawValue)
-                                .font(.caption)
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
                         }
                     }
+                } header: {
+                    Text("Audio & Streaming")
+                } footer: {
+                    Text("Equalizer profiles are saved automatically per connected output device.")
                 }
 
-                Section("Appearance") {
-                    Toggle("Pure OLED Black Mode", isOn: $library.oledBlackMode)
-                    Toggle("Audio Spectrum Visualizer", isOn: $library.showAudioVisualizer)
-                    Toggle("Dynamic Island Visualizer", isOn: $library.dynamicIslandEnabled)
-                    Toggle("Seekbar Scrub Haptics", isOn: $library.scrubHapticsEnabled)
+                // MARK: - Appearance
+                Section {
+                    settingsToggleRow(
+                        title: "Pure OLED Black Mode",
+                        icon: "moon.fill",
+                        color: .indigo,
+                        isOn: $library.oledBlackMode
+                    )
+                    settingsToggleRow(
+                        title: "Audio Spectrum Visualizer",
+                        icon: "waveform.path",
+                        color: .teal,
+                        isOn: $library.showAudioVisualizer
+                    )
+                    settingsToggleRow(
+                        title: "Dynamic Island Visualizer",
+                        icon: "capsule.portrait.fill",
+                        color: .cyan,
+                        isOn: $library.dynamicIslandEnabled
+                    )
+                    settingsToggleRow(
+                        title: "Seekbar Scrub Haptics",
+                        icon: "hand.tap.fill",
+                        color: .mint,
+                        isOn: $library.scrubHapticsEnabled
+                    )
+                } header: {
+                    Text("Appearance")
                 }
 
-                Section("Diagnostics") {
+                // MARK: - Diagnostics
+                Section {
                     Button {
                         showLogs = true
                     } label: {
-                        Label("Live Logs & Copy Console", systemImage: "terminal")
+                        HStack(spacing: 12) {
+                            settingsIconTile("terminal.fill", color: .gray)
+                            Text("Live Logs & Copy Console")
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
                     }
+                } header: {
+                    Text("Diagnostics")
                 }
 
-                Section("About Sonora") {
-                    LabeledContent("Version", value: appVersionDisplay)
-                    LabeledContent("Audio Engine", value: "AVAudioEngine + 10-Band EQ")
-                    LabeledContent("Offline Tracks", value: "\(library.downloadedIDs.count)")
+                // MARK: - About Sonora
+                Section {
+                    settingsInfoRow(title: "Version", value: appVersionDisplay, icon: "info.circle.fill", color: .blue)
+                    settingsInfoRow(title: "Audio Engine", value: "AVAudioEngine + 10-Band EQ", icon: "cpu.fill", color: .purple)
+                    settingsInfoRow(title: "Offline Tracks", value: "\(library.downloadedIDs.count)", icon: "arrow.down.circle.fill", color: .green)
+                } header: {
+                    Text("About Sonora")
                 }
             }
+            .listStyle(.insetGrouped)
             .scrollContentBackground(library.oledBlackMode ? .hidden : .automatic)
             .background((library.oledBlackMode ? Color.black : Color(UIColor.systemGroupedBackground)).ignoresSafeArea())
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                        .fontWeight(.semibold)
                 }
             }
             .sheet(isPresented: $showLogin) {
@@ -498,5 +607,38 @@ struct SettingsSheetView: View {
             }
         }
         .tint(player.accentColor)
+    }
+
+    private func settingsIconTile(_ systemName: String, color: Color) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 29, height: 29)
+            .background(color.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .accessibilityHidden(true)
+    }
+
+    private func settingsToggleRow(title: String, icon: String, color: Color, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 12) {
+            settingsIconTile(icon, color: color)
+            Toggle(title, isOn: isOn)
+                .tint(player.accentColor)
+                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+        }
+    }
+
+    private func settingsInfoRow(title: String, value: String, icon: String, color: Color) -> some View {
+        HStack(spacing: 12) {
+            settingsIconTile(icon, color: color)
+            Text(title)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+        }
     }
 }

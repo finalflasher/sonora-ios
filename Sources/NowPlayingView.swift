@@ -24,6 +24,8 @@ struct NowPlayingView: View {
     @State private var showLyricShare: Bool = false
     @State private var showLogs: Bool = false
     @State private var showMoreSheet: Bool = false
+    @State private var moreSheetHeight: CGFloat = 340
+    @State private var visualizerSheetHeight: CGFloat = 256
     @State private var showArtistSheet: Bool = false
     @State private var showAlbumSheet: Bool = false
     @State private var dismissDragY: CGFloat = 0
@@ -147,11 +149,18 @@ struct NowPlayingView: View {
                 .presentationDetents([.large])
         }
         .sheet(isPresented: $showVisualizerSheet) {
+            let maxSheetH = max(240, UIScreen.main.bounds.height * 0.78)
+            let fittedH = min(max(visualizerSheetHeight, 220), maxSheetH)
             VisualizerSettingsSheetView()
                 .environmentObject(player)
                 .environmentObject(library)
-                .presentationDetents([.height(340)])
-                .presentationBackgroundInteraction(.enabled(upThrough: .height(340)))
+                .onPreferenceChange(SheetContentHeightKey.self) { h in
+                    if h > 100 && abs(h - visualizerSheetHeight) > 1 {
+                        visualizerSheetHeight = h
+                    }
+                }
+                .presentationDetents([.height(fittedH)])
+                .presentationBackgroundInteraction(.enabled(upThrough: .height(fittedH)))
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
         }
@@ -257,7 +266,12 @@ struct NowPlayingView: View {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showLogs = true }
                     }
                 )
-                .presentationDetents([.height(410)])
+                .onPreferenceChange(SheetContentHeightKey.self) { h in
+                    if h > 120 && abs(h - moreSheetHeight) > 1 {
+                        moreSheetHeight = h
+                    }
+                }
+                .presentationDetents([.height(min(max(moreSheetHeight, 220), max(280, UIScreen.main.bounds.height * 0.82)))])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
             }
@@ -1298,57 +1312,63 @@ private struct TrackActionsSheetView: View {
     let onLogs: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                ArtworkImageView(url: track.highResArtworkURL, cornerRadius: 10)
-                    .frame(width: 48, height: 48)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title)
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text(track.artist)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.65))
-                        .lineLimit(1)
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    ArtworkImageView(url: track.highResArtworkURL, cornerRadius: 10)
+                        .frame(width: 48, height: 48)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(track.title)
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(track.artist)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    if let fileSize {
+                        Text(fileSize)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(accent.opacity(0.16), in: Capsule())
+                    }
                 }
-                Spacer()
-                if let fileSize {
-                    Text(fileSize)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(accent.opacity(0.16), in: Capsule())
+                .padding(.horizontal, 20)
+                .padding(.top, 20)
+                .padding(.bottom, 14)
+
+                Divider().overlay(.white.opacity(0.10))
+
+                VStack(spacing: 2) {
+                    actionRow("Go to Artist", icon: "music.mic", tint: .white, action: onArtist)
+                    if !track.album.isEmpty || track.albumBrowseID != nil {
+                        actionRow("Go to Album", icon: "square.stack", tint: .white, action: onAlbum)
+                    }
+                    actionRow("Audio Engine, EQ & Sleep Timer", icon: "slider.vertical.3", tint: accent, action: onEQ)
+                    actionRow("Add to Playlist", icon: "music.note.list", tint: .white, action: onPlaylist)
+                    actionRow(
+                        isDownloaded ? "Remove Download" : "Download Offline (320 kbps)",
+                        icon: isDownloaded ? "trash" : "arrow.down.circle",
+                        tint: isDownloaded ? .red : .white,
+                        action: onToggleDownload
+                    )
+                    actionRow("View Live Logs", icon: "terminal", tint: .white.opacity(0.85), action: onLogs)
                 }
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .padding(.bottom, 14)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
-            .padding(.bottom, 14)
-
-            Divider().overlay(.white.opacity(0.10))
-
-            VStack(spacing: 2) {
-                actionRow("Go to Artist", icon: "music.mic", tint: .white, action: onArtist)
-                if !track.album.isEmpty || track.albumBrowseID != nil {
-                    actionRow("Go to Album", icon: "square.stack", tint: .white, action: onAlbum)
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(key: SheetContentHeightKey.self, value: geo.size.height)
                 }
-                actionRow("Audio Engine, EQ & Sleep Timer", icon: "slider.vertical.3", tint: accent, action: onEQ)
-                actionRow("Add to Playlist", icon: "music.note.list", tint: .white, action: onPlaylist)
-                actionRow(
-                    isDownloaded ? "Remove Download" : "Download Offline (320 kbps)",
-                    icon: isDownloaded ? "trash" : "arrow.down.circle",
-                    tint: isDownloaded ? .red : .white,
-                    action: onToggleDownload
-                )
-                actionRow("View Live Logs", icon: "terminal", tint: .white.opacity(0.85), action: onLogs)
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-
-            Spacer(minLength: 0)
+            )
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .scrollBounceBehavior(.basedOnSize)
         .background((oledBlackMode ? Color.black : Color(red: 0.08, green: 0.08, blue: 0.10)).ignoresSafeArea())
         .preferredColorScheme(.dark)
     }
@@ -1390,7 +1410,8 @@ struct VisualizerSettingsSheetView: View {
     private var secondary: Color { player.secondaryAccentColor }
 
     var body: some View {
-        VStack(spacing: 14) {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 12) {
             HStack {
                 HStack(spacing: 8) {
                     Image(systemName: "waveform.path")
@@ -1479,11 +1500,16 @@ struct VisualizerSettingsSheetView: View {
             }
             .disabled(!library.showAudioVisualizer)
             .opacity(library.showAudioVisualizer ? 1.0 : 0.42)
-
-            Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(key: SheetContentHeightKey.self, value: geo.size.height)
+                }
+            )
         }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 10)
+        .scrollBounceBehavior(.basedOnSize)
         .background(
             (library.oledBlackMode ? Color.black : Color(red: 0.06, green: 0.06, blue: 0.08))
                 .ignoresSafeArea()
@@ -1514,5 +1540,13 @@ struct VisualizerSettingsSheetView: View {
                 .foregroundStyle(accent)
                 .frame(width: 46, alignment: .trailing)
         }
+    }
+}
+
+private struct SheetContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
     }
 }

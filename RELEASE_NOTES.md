@@ -1,5 +1,13 @@
 # Sonora iOS Release Notes
 
+## v3.2.5 (Build 28) — 2027-01-02
+- **Content-Fitted Player Options & Live Visualizer Sheets**:
+  - Replaced hardcoded `.height(410)` and `.height(340)` detents (plus trailing `Spacer` voids) with live measured content-height detents (`SheetContentHeightKey`) and `.scrollBounceBehavior(.basedOnSize)` so both sheets hug their exact content with zero bottom dead space while scrolling gracefully on compact screens or large Dynamic Type.
+- **Native Apple iOS Settings Redesign**:
+  - Redesigned `SettingsSheetView` with inset-grouped `List` styling, 29×29 coloured SF Symbol icon tiles, icon-aligned row separators, native disclosure chevrons on navigation rows, right-aligned secondary value labels, large collapsing title, and full dark/light + Dynamic Type support—preserving every existing setting, default, and binding 1-to-1.
+- **Visualizer Soft-Knee Headroom & Bass Normalization**:
+  - Eliminated flat-top bass bar clamping by adding pink-noise per-band bass attenuation (`0.38–0.72` for 32–220 Hz), dual-envelope peak-tracking AGC (+5 dB headroom), and asymptotic `tanh` soft-knee compression (`0.04–0.92` range) with pre-allocated FFT scratch buffers for zero-jank 60fps dynamics even at max sensitivity.
+
 ## v3.2.4 (Build 27) — 2027-01-02
 - **Dolby Smart Limiter & Auto-Preamp Toggle Restored (Default OFF)**:
   - Restored the global "Dolby Smart Limiter & Auto-Preamp" toggle in Audio Engine & EQ with consistent default **OFF** (`dolbyLimiterEnabled = false`, `dynamicsLimiter.bypass = true`, zero auto-preamp when OFF, fast `AVPlayer` streaming path restored when all DSP is off).
