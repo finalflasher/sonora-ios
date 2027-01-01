@@ -173,6 +173,51 @@ enum EQPreset: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct DeviceEQProfile: Codable, Equatable, Sendable {
+    var preset: EQPreset
+    var bandGains: [Float]
+    var bassBoostAmount: Double
+    var deviceName: String?
+
+    static let flat = DeviceEQProfile(
+        preset: .flat,
+        bandGains: EQPreset.flat.gains,
+        bassBoostAmount: 0.0,
+        deviceName: nil
+    )
+
+    var normalized: DeviceEQProfile {
+        let validGains: [Float]
+        if bandGains.count == 10 {
+            validGains = bandGains.map { max(-12, min(12, $0.isFinite ? $0 : 0)) }
+        } else {
+            validGains = preset.gains
+        }
+        let validBass = bassBoostAmount.isFinite ? max(0.0, min(8.0, bassBoostAmount)) : 0.0
+        return DeviceEQProfile(
+            preset: preset,
+            bandGains: validGains,
+            bassBoostAmount: validBass,
+            deviceName: deviceName
+        )
+    }
+}
+
+struct AudioOutputDescriptor: Equatable, Sendable {
+    let key: String
+    let displayName: String
+    let iconName: String
+    let isBuiltInSpeaker: Bool
+
+    static let builtInSpeakerKey = "builtin:speaker"
+    static let builtInDefault = AudioOutputDescriptor(
+        key: builtInSpeakerKey,
+        displayName: "iPhone Speaker",
+        iconName: "iphone",
+        isBuiltInSpeaker: true
+    )
+}
+
 enum SleepTimerOption: String, CaseIterable, Identifiable {
     case off = "Off"
     case min15 = "15 min"

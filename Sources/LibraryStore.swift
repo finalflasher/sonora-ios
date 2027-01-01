@@ -70,9 +70,14 @@ final class LibraryStore: ObservableObject {
     @Published var sponsorBlockEnabled: Bool = true { didSet { saveState() } }
     @Published var preferMaxQuality: Bool = true { didSet { saveState() } }
     @Published var crossfadeSeconds: Double = 3.0 { didSet { saveState() } }
-    @Published var eqPreset: EQPreset = .flat { didSet { saveState() } }
-    @Published var eqBandGains: [Float] = EQPreset.flat.gains { didSet { saveState() } }
-    @Published var bassBoostAmount: Double = 0.0 { didSet { saveState() } }
+    @Published var eqPreset: EQPreset = .flat { didSet { persistActiveDeviceEQIfUserDriven() } }
+    @Published var eqBandGains: [Float] = EQPreset.flat.gains { didSet { persistActiveDeviceEQIfUserDriven() } }
+    @Published var bassBoostAmount: Double = 0.0 { didSet { persistActiveDeviceEQIfUserDriven() } }
+    @Published var activeAudioDeviceKey: String = AudioOutputDescriptor.builtInSpeakerKey
+    @Published var activeAudioDeviceName: String = AudioOutputDescriptor.builtInDefault.displayName
+    @Published var activeAudioDeviceIcon: String = AudioOutputDescriptor.builtInDefault.iconName
+    private(set) var deviceEQProfiles: [String: DeviceEQProfile] = [:]
+    private var isApplyingDeviceProfile: Bool = false
     @Published var dolbyLimiterEnabled: Bool = true { didSet { saveState() } }
     @Published var slowedEnabled: Bool = false { didSet { saveState() } }
     @Published var playbackSpeed: Double = 0.85 { didSet { saveState() } }
@@ -112,6 +117,7 @@ final class LibraryStore: ObservableObject {
         var visualizerOpacity: Double?
         var visualizerBarCount: Int?
         var visualizerDefaultsVersion: Int?
+        var deviceEQProfiles: [String: DeviceEQProfile]?
     }
 
     private var stateURL: URL {
@@ -204,6 +210,48 @@ final class LibraryStore: ObservableObject {
         visualizerHeightFraction = Self.defaultVisualizerHeightFraction
         visualizerOpacity = Self.defaultVisualizerOpacity
         visualizerBarCount = Self.defaultVisualizerBarCount
+    }
+
+    private func persistActiveDeviceEQIfUserDriven() {
+        guard !isApplyingDeviceProfile else { return }
+        let profile = DeviceEQProfile(
+            preset: eqPreset,
+            bandGains: eqBandGains.count == 10 ? eqBandGains : eqPreset.gains,
+            bassBoostAmount: bassBoostAmount,
+            deviceName: activeAudioDeviceName
+        ).normalized
+        deviceEQProfiles[activeAudioDeviceKey] = profile
+        saveState()
+    }
+
+    @discardableResult
+    func switchActiveAudioDevice(_ descriptor: AudioOutputDescriptor) -> Bool {
+        let changed = activeAudioDeviceKey != descriptor.key
+            || activeAudioDeviceName != descriptor.displayName
+            || activeAudioDeviceIcon != descriptor.iconName
+
+        isApplyingDeviceProfile = true
+        defer { isApplyingDeviceProfile = false }
+
+        activeAudioDeviceKey = descriptor.key
+        activeAudioDeviceName = descriptor.displayName
+        activeAudioDeviceIcon = descriptor.iconName
+
+        let target = (deviceEQProfiles[descriptor.key] ?? .flat).normalized
+        eqPreset = target.preset
+        eqBandGains = target.bandGains
+        bassBoostAmount = target.bassBoostAmount
+        return changed
+    }
+
+    func resetCurrentDeviceEQProfile() {
+        isApplyingDeviceProfile = true
+        eqPreset = .flat
+        eqBandGains = EQPreset.flat.gains
+        bassBoostAmount = 0.0
+        isApplyingDeviceProfile = false
+        deviceEQProfiles.removeValue(forKey: activeAudioDeviceKey)
+        saveState()
     }
 
     func isSaved(_ trackID: String) -> Bool {
@@ -548,7 +596,8 @@ final class LibraryStore: ObservableObject {
             visualizerHeightFraction: visualizerHeightFraction,
             visualizerOpacity: visualizerOpacity,
             visualizerBarCount: visualizerBarCount,
-            visualizerDefaultsVersion: 2
+            visualizerDefaultsVersion: 2,
+            deviceEQProfiles: deviceEQProfiles
         )
         let targetURL = stateURL
         saveTask?.cancel()
@@ -580,11 +629,37 @@ final class LibraryStore: ObservableObject {
         sponsorBlockEnabled = state.sponsorBlockEnabled ?? true
         preferMaxQuality = state.preferMaxQuality ?? true
         crossfadeSeconds = state.crossfadeSeconds ?? 3.0
-        eqPreset = state.eqPreset ?? .flat
-        if let gains = state.eqBandGains, gains.count == 10 {
-            eqBandGains = gains
+        isApplyingDeviceProfile = true
+        defer { isApplyingDeviceProfile = false }
+
+        if let savedProfiles = state.deviceEQProfiles {
+            var sanitized: [String: DeviceEQProfile] = [:]
+            for (key, profile) in savedProfiles where !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                sanitized[key] = profile.normalized
+            }
+            deviceEQProfiles = sanitized
+        } else {
+            // One-time migration: preserve existing global EQ under iPhone Speaker profile
+            let legacyPreset = state.eqPreset ?? .flat
+            let legacyGains = (state.eqBandGains?.count == 10) ? (state.eqBandGains ?? legacyPreset.gains) : legacyPreset.gains
+            let legacyBass = state.bassBoostAmount ?? 0.0
+            let hasLegacyEQ = legacyPreset != .flat
+                || legacyGains.contains { abs($0) > 0.1 }
+                || legacyBass > 0.1
+            if hasLegacyEQ {
+                deviceEQProfiles[AudioOutputDescriptor.builtInSpeakerKey] = DeviceEQProfile(
+                    preset: legacyPreset,
+                    bandGains: legacyGains,
+                    bassBoostAmount: legacyBass,
+                    deviceName: AudioOutputDescriptor.builtInDefault.displayName
+                ).normalized
+            }
         }
-        bassBoostAmount = state.bassBoostAmount ?? 0.0
+
+        let initialProfile = (deviceEQProfiles[activeAudioDeviceKey] ?? .flat).normalized
+        eqPreset = initialProfile.preset
+        eqBandGains = initialProfile.bandGains
+        bassBoostAmount = initialProfile.bassBoostAmount
         dolbyLimiterEnabled = state.dolbyLimiterEnabled ?? true
         slowedEnabled = state.slowedEnabled ?? (state.slowedReverbEnabled ?? false)
         playbackSpeed = state.playbackSpeed ?? 0.85

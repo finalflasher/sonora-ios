@@ -1,5 +1,15 @@
 # Sonora iOS Release Notes
 
+## v3.2.2 (Build 25) — 2027-01-01
+- **Dolby Smart Limiter & Auto-Preamp Active by Default on Playback**:
+  - Kept **Dolby Smart Limiter & Auto-Preamp** enabled (`true`) by default across `LibraryStore` and `EqualizerSheetView`, and explicitly initialized `dynamicsLimiter.bypass = false` in `AudioPlayerManager`.
+  - Fixed `AudioPlayerManager` playback routing (`needsEngine` in `startPlayback` and `anyDSPActive` in `applyDSPSettings`) so fresh installs and first-launch streams immediately route through `AVAudioEngine` with Dolby Smart Limiter & Auto-Preamp active—without needing to open EQ/Settings first.
+  - Existing users who manually turned the toggle OFF retain their saved choice; toggling OFF/ON works identically to before.
+- **Per-Device EQ Profiles (Live Auto-Switch)**:
+  - Equalizer presets, 10-band gains, and Bass Boost now save automatically per output device using stable `AVAudioSession` hardware port UIDs (`portType::uid`, with `portType::portName` fallback and a dedicated `iPhone Speaker` profile).
+  - Switching outputs (Bluetooth speakers/headphones, wired headphones, AirPlay, CarAudio, USB, or iPhone Speaker) automatically loads and applies that device's saved EQ live during playback—without restarting the app or track—and defaults untouched devices to Flat without carry-over.
+  - Existing global EQ settings seamlessly migrate into the `iPhone Speaker` profile (backward-compatible `sonora_library.json`); the Equalizer sheet now displays the active output device badge and `Reset` only resets the active device's EQ.
+
 ## v3.2.1 (Build 24) — 2027-01-01
 - **YouTube Music Like / Dislike (Thumbs Up & Thumbs Down) Fixed**:
   - Replaced single heart button on Now Playing with crisp Liquid Glass **Thumbs Down** (`hand.thumbsdown` / `hand.thumbsdown.fill`) and **Thumbs Up** (`hand.thumbsup` / `hand.thumbsup.fill`) buttons with unmistakably clear pressed/filled/glowing active states.

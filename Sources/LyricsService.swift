@@ -113,7 +113,8 @@ final class LyricsService {
         do {
             var req = URLRequest(url: url)
             req.timeoutInterval = 8
-            req.setValue("Sonora/3.2.1 (iOS)", forHTTPHeaderField: "User-Agent")
+            let appVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.2"
+            req.setValue("Sonora/\(appVer) (iOS)", forHTTPHeaderField: "User-Agent")
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
             let decoded = try JSONDecoder().decode(LrcLibResponse.self, from: data)
@@ -137,7 +138,8 @@ final class LyricsService {
         do {
             var req = URLRequest(url: url)
             req.timeoutInterval = 8
-            req.setValue("Sonora/3.2.1 (iOS)", forHTTPHeaderField: "User-Agent")
+            let appVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.2"
+            req.setValue("Sonora/\(appVer) (iOS)", forHTTPHeaderField: "User-Agent")
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
             let items = try JSONDecoder().decode([LrcLibResponse].self, from: data)

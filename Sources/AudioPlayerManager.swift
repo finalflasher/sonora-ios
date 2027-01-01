@@ -88,6 +88,8 @@ final class AudioPlayerManager: ObservableObject {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
+    nonisolated(unsafe) private var interruptionObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var routeChangeObserver: NSObjectProtocol?
     private var engineTimer: Timer?
     private var loadTask: Task<Void, Never>?
     private var precacheTask: Task<Void, Never>?
@@ -108,11 +110,77 @@ final class AudioPlayerManager: ObservableObject {
         configureEngineNodes()
         configureRemoteCommands()
         observeAudioInterruptions()
+        observeAudioRouteChanges()
+    }
+
+    deinit {
+        if let obs = interruptionObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = routeChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
     }
 
     func attachLibrary(_ store: LibraryStore) {
         self.library = store
-        applyDSPSettings()
+        syncEQProfileForCurrentRoute(applyToEngine: true)
+    }
+
+    static func currentOutputDescriptor() -> AudioOutputDescriptor {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        guard let primary = outputs.first else {
+            return .builtInDefault
+        }
+        let portType = primary.portType
+        if portType == .builtInSpeaker || portType == .builtInReceiver {
+            return .builtInDefault
+        }
+        let rawUID = primary.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawName = primary.portName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stableSuffix = !rawUID.isEmpty ? rawUID : (!rawName.isEmpty ? rawName : "default")
+        let key = "\(portType.rawValue)::\(stableSuffix)"
+
+        let displayName: String
+        let iconName: String
+        switch portType {
+        case .headphones, .lineOut:
+            displayName = rawName.isEmpty ? "Wired Headphones" : rawName
+            iconName = "headphones"
+        case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE:
+            displayName = rawName.isEmpty ? "Bluetooth Audio" : rawName
+            iconName = "headphones"
+        case .airPlay:
+            displayName = rawName.isEmpty ? "AirPlay" : rawName
+            iconName = "airplayaudio"
+        case .carAudio:
+            displayName = rawName.isEmpty ? "Car Audio" : rawName
+            iconName = "car.fill"
+        case .usbAudio:
+            displayName = rawName.isEmpty ? "USB Audio" : rawName
+            iconName = "cable.connector"
+        default:
+            displayName = rawName.isEmpty ? "Audio Output" : rawName
+            iconName = "speaker.wave.2.fill"
+        }
+        return AudioOutputDescriptor(
+            key: key,
+            displayName: displayName,
+            iconName: iconName,
+            isBuiltInSpeaker: false
+        )
+    }
+
+    func syncEQProfileForCurrentRoute(applyToEngine: Bool = true) {
+        guard let lib = library else { return }
+        let descriptor = Self.currentOutputDescriptor()
+        let changed = lib.switchActiveAudioDevice(descriptor)
+        if applyToEngine {
+            applyDSPSettings()
+        }
+        if changed {
+            AppLogger.shared.log(.info, "Audio output -> \(descriptor.displayName) [EQ: \(lib.eqPreset.rawValue)]")
+        }
     }
 
     private var audioSessionConfigured = false
@@ -137,6 +205,7 @@ final class AudioPlayerManager: ObservableObject {
         engine.attach(eq)
         engine.attach(dynamicsLimiter)
         configureDynamicsLimiter()
+        dynamicsLimiter.bypass = false
 
         reverb.loadFactoryPreset(.largeHall2)
         reverb.wetDryMix = 0
@@ -200,7 +269,8 @@ final class AudioPlayerManager: ObservableObject {
         varispeed.rate = lib.slowedEnabled ? Float(max(0.65, min(1.25, lib.playbackSpeed))) : 1.0
         reverb.wetDryMix = lib.reverbEnabled ? Float(max(0, min(80, lib.reverbAmount))) : 0
 
-        let anyDSPActive = lib.eqPreset != .flat
+        let anyDSPActive = lib.dolbyLimiterEnabled
+            || lib.eqPreset != .flat
             || lib.eqBandGains.contains { abs($0) > 0.1 }
             || lib.bassBoostAmount > 0.1
             || lib.slowedEnabled
@@ -265,7 +335,7 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private func observeAudioInterruptions() {
-        NotificationCenter.default.addObserver(
+        interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: nil,
             queue: .main
@@ -273,15 +343,27 @@ final class AudioPlayerManager: ObservableObject {
             guard let info = note.userInfo,
                   let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
+            let optVal = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             Task { @MainActor [weak self] in
                 if type == .began {
                     self?.pause()
                 } else if type == .ended {
-                    let optVal = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                     if AVAudioSession.InterruptionOptions(rawValue: optVal).contains(.shouldResume) {
                         self?.resume()
                     }
                 }
+            }
+        }
+    }
+
+    private func observeAudioRouteChanges() {
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.syncEQProfileForCurrentRoute(applyToEngine: true)
             }
         }
     }
@@ -726,7 +808,8 @@ final class AudioPlayerManager: ObservableObject {
             guard !Task.isCancelled, self.playbackGeneration == gen else { return }
 
             let hasCustomEQ = (library?.eqBandGains ?? []).contains { abs($0) > 0.1 }
-            let needsEngine = (library?.eqPreset ?? .flat) != .flat
+            let needsEngine = (library?.dolbyLimiterEnabled ?? true)
+                || (library?.eqPreset ?? .flat) != .flat
                 || hasCustomEQ
                 || (library?.bassBoostAmount ?? 0) > 0.1
                 || (library?.slowedEnabled ?? false) || (library?.reverbEnabled ?? false)

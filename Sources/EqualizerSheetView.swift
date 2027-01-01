@@ -12,6 +12,28 @@ struct EqualizerSheetView: View {
         NavigationStack {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
+                    // Active Output Device Profile Pill
+                    HStack(spacing: 8) {
+                        Image(systemName: library.activeAudioDeviceIcon)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(accent)
+                        Text(library.activeAudioDeviceName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("Per-Device EQ")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(.white.opacity(0.10), lineWidth: 0.7)
+                    )
+
                     // Dolby / JamesDSP Smart Engine Header Card
                     VStack(spacing: 12) {
                         Toggle(isOn: $library.dolbyLimiterEnabled) {
@@ -79,9 +101,7 @@ struct EqualizerSheetView: View {
                                 .foregroundStyle(.white)
                             Spacer()
                             Button("Reset") {
-                                library.eqPreset = .flat
-                                library.eqBandGains = EQPreset.flat.gains
-                                library.bassBoostAmount = 0
+                                library.resetCurrentDeviceEQProfile()
                                 library.slowedEnabled = false
                                 library.reverbEnabled = false
                                 player.applyDSPSettings()
@@ -286,6 +306,9 @@ struct EqualizerSheetView: View {
             }
         }
         .tint(accent)
+        .onAppear {
+            player.syncEQProfileForCurrentRoute(applyToEngine: true)
+        }
     }
 
     private var sleepBadgeText: String {
