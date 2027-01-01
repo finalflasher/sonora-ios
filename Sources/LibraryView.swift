@@ -13,6 +13,19 @@ struct LibraryView: View {
 
     private var accent: Color { player.accentColor }
 
+    private var downloadsRowSubtitle: String {
+        if library.downloadingIDs.isEmpty {
+            return library.downloadedIDs.isEmpty
+                ? "0 songs • \(library.formattedAvailableStorage) free"
+                : "\(library.downloadedIDs.count) songs • \(library.formattedTotalDownloadsSize) used"
+        }
+        if let firstID = library.downloadingIDs.first,
+           let prog = library.downloadProgress[firstID], prog.totalBytes > 0 {
+            return "Downloading \(prog.percentInt)% • \(prog.formattedMB)"
+        }
+        return "Downloading \(library.downloadingIDs.count) song(s)..."
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -32,11 +45,7 @@ struct LibraryView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Downloads")
                                     .font(.headline)
-                                Text(library.downloadingIDs.isEmpty
-                                     ? (library.downloadedIDs.isEmpty
-                                        ? "0 songs • \(library.formattedAvailableStorage) free"
-                                        : "\(library.downloadedIDs.count) songs • \(library.formattedTotalDownloadsSize) used")
-                                     : "Downloading \(library.downloadingIDs.count) song(s)...")
+                                Text(downloadsRowSubtitle)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }

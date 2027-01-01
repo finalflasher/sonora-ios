@@ -14,6 +14,7 @@ struct SonoraApp: App {
                 .preferredColorScheme(.dark)
                 .onAppear {
                     player.attachLibrary(library)
+                    library.syncYTLikedSongsIfSignedIn()
                 }
         }
     }

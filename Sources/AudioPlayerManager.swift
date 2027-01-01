@@ -22,6 +22,8 @@ final class AudioPlayerManager: ObservableObject {
     // Lyrics
     @Published var syncedLyrics: [SyncedLyricLine] = []
     @Published var plainLyrics: String?
+    @Published var lyricsSource: String?
+    @Published var lyricSyncOffset: Double = 0.0
     @Published var isLoadingLyrics: Bool = false
 
     // Isolated Real-Time FFT Visualizer (never triggers NowPlayingView body re-renders)
@@ -591,6 +593,8 @@ final class AudioPlayerManager: ObservableObject {
         duration = track.durationSeconds
         syncedLyrics = []
         plainLyrics = nil
+        lyricsSource = nil
+        lyricSyncOffset = 0.0
         sponsorSegments = []
         sponsorSkipNotice = nil
         skippedSegmentIDs = []
@@ -599,18 +603,31 @@ final class AudioPlayerManager: ObservableObject {
         updateNowPlayingInfo()
         AppLogger.shared.log(.info, "Playing '\(track.title)' by \(track.artist) [\(track.id)]")
 
-        // Parallel Lyrics fetch
+        // Parallel Multi-Source Lyrics fetch (with videoID for native YT Music fallback)
         isLoadingLyrics = true
         Task {
             let result = await LyricsService.shared.fetchLyrics(
                 title: track.title,
                 artist: track.artist,
-                duration: track.durationSeconds
+                duration: track.durationSeconds,
+                videoID: track.id
             )
             if self.currentTrack?.id == track.id {
                 self.syncedLyrics = result.synced
                 self.plainLyrics = result.plain
+                self.lyricsSource = result.source
                 self.isLoadingLyrics = false
+            }
+        }
+
+        // Parallel live YT Music Like / Dislike status check so thumbs up/down always reflects real account state
+        if YouTubeAuthManager.shared.isSignedIn {
+            Task {
+                if let rating = await YouTubeMusicService.shared.fetchTrackRating(videoID: track.id) {
+                    if self.currentTrack?.id == track.id {
+                        self.library?.applyRemoteRating(track, rating: rating)
+                    }
+                }
             }
         }
 

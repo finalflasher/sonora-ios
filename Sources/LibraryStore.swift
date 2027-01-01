@@ -9,8 +9,33 @@ final class LibraryStore: ObservableObject {
     @Published var playlists: [UserPlaylist] = []
     @Published var recentlyPlayed: [Track] = []
     @Published var recentSearches: [String] = []
+    struct DownloadProgress: Equatable {
+        let downloadedBytes: Int64
+        let totalBytes: Int64
+
+        var fraction: Double {
+            guard totalBytes > 0 else { return 0 }
+            return min(1.0, max(0.0, Double(downloadedBytes) / Double(totalBytes)))
+        }
+
+        var percentInt: Int {
+            guard totalBytes > 0 else { return 0 }
+            return min(100, max(0, Int((fraction * 100.0).rounded())))
+        }
+
+        var formattedMB: String {
+            let dlMB = Double(downloadedBytes) / 1_048_576.0
+            if totalBytes > 0 {
+                let totMB = Double(totalBytes) / 1_048_576.0
+                return String(format: "%.1f / %.1f MB", dlMB, totMB)
+            }
+            return String(format: "%.1f MB", dlMB)
+        }
+    }
+
     @Published var downloadedIDs: Set<String> = []
     @Published var downloadingIDs: Set<String> = []
+    @Published var downloadProgress: [String: DownloadProgress] = [:]
 
     // Bulk playlist download progress
     @Published var bulkDownloadTotal: Int = 0
@@ -124,13 +149,53 @@ final class LibraryStore: ObservableObject {
     }
 
     func toggleDislike(_ track: Track) {
+        let newRating: YouTubeMusicService.TrackRating
         if dislikedIDs.contains(track.id) {
             dislikedIDs.remove(track.id)
+            newRating = .indifferent
         } else {
             dislikedIDs.insert(track.id)
             favoriteIDs.remove(track.id)
+            newRating = .dislike
         }
         saveState()
+
+        // Two-Way YT Music Dislike Sync
+        if YouTubeAuthManager.shared.isSignedIn {
+            Task {
+                _ = await YouTubeMusicService.shared.rateTrack(videoID: track.id, rating: newRating)
+            }
+        }
+    }
+
+    func applyRemoteRating(_ track: Track, rating: YouTubeMusicService.TrackRating) {
+        switch rating {
+        case .like:
+            favoriteIDs.insert(track.id)
+            dislikedIDs.remove(track.id)
+            if !savedTracks.contains(where: { $0.id == track.id }) {
+                savedTracks.insert(track, at: 0)
+            }
+        case .dislike:
+            dislikedIDs.insert(track.id)
+            favoriteIDs.remove(track.id)
+        case .indifferent:
+            favoriteIDs.remove(track.id)
+            dislikedIDs.remove(track.id)
+        }
+        saveState()
+    }
+
+    func syncYTLikedSongsIfSignedIn() {
+        guard YouTubeAuthManager.shared.isSignedIn else { return }
+        Task {
+            let liked = await YouTubeMusicService.shared.fetchLikedMusic()
+            if !liked.isEmpty {
+                await MainActor.run {
+                    self.mergeYTLikedSongs(liked)
+                }
+            }
+        }
     }
 
     func resetVisualizerDefaults() {
@@ -146,21 +211,22 @@ final class LibraryStore: ObservableObject {
     }
 
     func toggleFavorite(_ track: Track) {
-        let nowLiked: Bool
+        let newRating: YouTubeMusicService.TrackRating
         if favoriteIDs.contains(track.id) {
             favoriteIDs.remove(track.id)
-            nowLiked = false
+            newRating = .indifferent
         } else {
             favoriteIDs.insert(track.id)
+            dislikedIDs.remove(track.id)
             saveTrackToLibrary(track)
-            nowLiked = true
+            newRating = .like
         }
         saveState()
 
         // Two-Way YT Music Like Sync
         if YouTubeAuthManager.shared.isSignedIn {
             Task {
-                _ = await YouTubeMusicService.shared.rateTrack(videoID: track.id, liked: nowLiked)
+                _ = await YouTubeMusicService.shared.rateTrack(videoID: track.id, rating: newRating)
             }
         }
     }
@@ -266,29 +332,39 @@ final class LibraryStore: ObservableObject {
     func downloadTrack(_ track: Track) {
         guard !downloadedIDs.contains(track.id), !downloadingIDs.contains(track.id) else { return }
         downloadingIDs.insert(track.id)
+        downloadProgress[track.id] = DownloadProgress(downloadedBytes: 0, totalBytes: 0)
         saveTrackToLibrary(track)
 
         Task {
             defer {
-                Task { @MainActor in self.downloadingIDs.remove(track.id) }
+                Task { @MainActor in
+                    self.downloadingIDs.remove(track.id)
+                    self.downloadProgress.removeValue(forKey: track.id)
+                }
             }
             let maxQ = preferMaxQuality
-            var resolved: ResolvedStream? = nil
-            if maxQ {
-                resolved = await JioSaavnService.shared.resolve320Stream(
-                    title: track.title,
-                    artist: track.artist,
-                    expectedDuration: track.durationSeconds
-                )
-            }
-            if resolved == nil {
-                resolved = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ)
-            }
-            guard let finalStream = resolved, !finalStream.isHLS else {
-                return
-            }
             let dest = localAudioURL(for: track.id)
-            let ok = await YouTubeMusicService.shared.downloadToDestination(stream: finalStream, dest: dest)
+            var ok = false
+
+            let reportProgress: @Sendable (Int64, Int64) -> Void = { [weak self] dl, total in
+                Task { @MainActor [weak self] in
+                    self?.downloadProgress[track.id] = DownloadProgress(downloadedBytes: dl, totalBytes: total)
+                }
+            }
+
+            if maxQ, let saavn = await JioSaavnService.shared.resolve320Stream(
+                title: track.title,
+                artist: track.artist,
+                expectedDuration: track.durationSeconds
+            ), !saavn.isHLS {
+                ok = await YouTubeMusicService.shared.downloadToDestination(stream: saavn, dest: dest, onProgress: reportProgress)
+            }
+
+            // Automatic fallback to YouTube Music stream if JioSaavn unavailable or download failed
+            if !ok, let yt = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ), !yt.isHLS {
+                ok = await YouTubeMusicService.shared.downloadToDestination(stream: yt, dest: dest, onProgress: reportProgress)
+            }
+
             if ok {
                 await MainActor.run {
                     self.downloadedIDs.insert(track.id)
@@ -304,36 +380,37 @@ final class LibraryStore: ObservableObject {
         bulkDownloadCompleted = 0
         for t in pending {
             downloadingIDs.insert(t.id)
+            downloadProgress[t.id] = DownloadProgress(downloadedBytes: 0, totalBytes: 0)
             saveTrackToLibrary(t)
         }
 
         let maxQ = preferMaxQuality
         Task {
             for track in pending {
-                var resolved: ResolvedStream? = nil
-                if maxQ {
-                    resolved = await JioSaavnService.shared.resolve320Stream(
-                        title: track.title,
-                        artist: track.artist,
-                        expectedDuration: track.durationSeconds
-                    )
-                }
-                if resolved == nil {
-                    resolved = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ)
-                }
-                if let resolved, !resolved.isHLS {
-                    let dest = localAudioURL(for: track.id)
-                    let ok = await YouTubeMusicService.shared.downloadToDestination(stream: resolved, dest: dest)
-                    await MainActor.run {
-                        self.downloadingIDs.remove(track.id)
-                        if ok { self.downloadedIDs.insert(track.id) }
-                        self.bulkDownloadCompleted += 1
+                let dest = localAudioURL(for: track.id)
+                var ok = false
+                let reportProgress: @Sendable (Int64, Int64) -> Void = { [weak self] dl, total in
+                    Task { @MainActor [weak self] in
+                        self?.downloadProgress[track.id] = DownloadProgress(downloadedBytes: dl, totalBytes: total)
                     }
-                } else {
-                    await MainActor.run {
-                        self.downloadingIDs.remove(track.id)
-                        self.bulkDownloadCompleted += 1
-                    }
+                }
+
+                if maxQ, let saavn = await JioSaavnService.shared.resolve320Stream(
+                    title: track.title,
+                    artist: track.artist,
+                    expectedDuration: track.durationSeconds
+                ), !saavn.isHLS {
+                    ok = await YouTubeMusicService.shared.downloadToDestination(stream: saavn, dest: dest, onProgress: reportProgress)
+                }
+                if !ok, let yt = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ), !yt.isHLS {
+                    ok = await YouTubeMusicService.shared.downloadToDestination(stream: yt, dest: dest, onProgress: reportProgress)
+                }
+
+                await MainActor.run {
+                    self.downloadingIDs.remove(track.id)
+                    self.downloadProgress.removeValue(forKey: track.id)
+                    if ok { self.downloadedIDs.insert(track.id) }
+                    self.bulkDownloadCompleted += 1
                 }
             }
             try? await Task.sleep(nanoseconds: 1_500_000_000)

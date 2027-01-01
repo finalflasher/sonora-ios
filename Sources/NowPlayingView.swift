@@ -350,85 +350,159 @@ struct NowPlayingView: View {
                 .transition(.opacity.combined(with: .scale))
         }
 
-        // Track Title + Tappable Artist + Two-Way Synced Favorite + Menu
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(track.title)
-                    .font(.system(size: 21, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+        // Track Title + Tappable Artist + Two-Way Synced Thumbs Up/Down + Download Ring + Menu
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(track.title)
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+
+                    Button {
+                        showArtistSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(track.artist)
+                                .font(.system(size: 15, weight: .medium, design: .rounded))
+                                .foregroundStyle(accent.opacity(0.88))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.48))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer(minLength: 4)
+
+                // Thumbs Down (Dislike) — clearly filled & tinted when active
+                let isDisliked = library.isDisliked(track.id)
+                Button {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    library.toggleDislike(track)
+                } label: {
+                    Image(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(isDisliked ? Color.red : .white.opacity(0.85))
+                        .frame(width: 34, height: 34)
+                        .background {
+                            Circle()
+                                .fill(.ultraThinMaterial)
+                                .overlay(Circle().fill(isDisliked ? Color.red.opacity(0.24) : Color.clear))
+                        }
+                        .overlay(
+                            Circle()
+                                .stroke(isDisliked ? Color.red.opacity(0.75) : .white.opacity(0.14), lineWidth: isDisliked ? 1.1 : 0.6)
+                        )
+                        .scaleEffect(isDisliked ? 1.06 : 1.0)
+                        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: isDisliked)
+                }
+                .buttonStyle(.plain)
+
+                // Thumbs Up (Like) — clearly pressed/filled & glowing when liked
+                let isLiked = library.isFavorite(track.id)
+                Button {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    library.toggleFavorite(track)
+                } label: {
+                    Image(systemName: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(isLiked ? accent : .white.opacity(0.9))
+                        .frame(width: 34, height: 34)
+                        .background {
+                            Circle()
+                                .fill(.ultraThinMaterial)
+                                .overlay(Circle().fill(isLiked ? accent.opacity(0.28) : Color.clear))
+                        }
+                        .overlay(
+                            Circle()
+                                .stroke(isLiked ? accent.opacity(0.82) : .white.opacity(0.14), lineWidth: isLiked ? 1.15 : 0.6)
+                        )
+                        .shadow(color: isLiked ? accent.opacity(0.45) : .clear, radius: 8)
+                        .scaleEffect(isLiked ? 1.08 : 1.0)
+                        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: isLiked)
+                }
+                .buttonStyle(.plain)
+
+                // Download button with live circular progress ring & %
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    if library.isDownloaded(track.id) {
+                        library.removeDownload(track.id)
+                    } else {
+                        library.downloadTrack(track)
+                    }
+                } label: {
+                    Group {
+                        if library.downloadingIDs.contains(track.id) {
+                            let prog = library.downloadProgress[track.id]
+                            ZStack {
+                                Circle()
+                                    .stroke(.white.opacity(0.18), lineWidth: 2.2)
+                                    .padding(3)
+                                Circle()
+                                    .trim(from: 0, to: max(0.05, prog?.fraction ?? 0.05))
+                                    .stroke(accent, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                    .padding(3)
+                                    .animation(.easeOut(duration: 0.15), value: prog?.fraction ?? 0)
+                                Text("\(prog?.percentInt ?? 0)%")
+                                    .font(.system(size: 8.5, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(.white)
+                            }
+                        } else if library.isDownloaded(track.id) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(accent)
+                        } else {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().stroke(.white.opacity(0.14), lineWidth: 0.6))
+                }
+                .buttonStyle(.plain)
 
                 Button {
-                    showArtistSheet = true
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showMoreSheet = true
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(track.artist)
-                            .font(.system(size: 16, weight: .medium, design: .rounded))
-                            .foregroundStyle(accent.opacity(0.86))
-                            .lineLimit(1)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.48))
-                    }
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.14), lineWidth: 0.6))
                 }
                 .buttonStyle(.plain)
             }
 
-            Spacer(minLength: 8)
-
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                if library.isDownloaded(track.id) {
-                    library.removeDownload(track.id)
-                } else {
-                    library.downloadTrack(track)
+            // Live Download Progress Pill (% + Downloaded MB / Total MB)
+            if library.downloadingIDs.contains(track.id), let prog = library.downloadProgress[track.id] {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(accent)
+                    Text(prog.totalBytes > 0
+                         ? "Downloading \(prog.percentInt)% • \(prog.formattedMB)"
+                         : (prog.downloadedBytes > 0 ? "Downloading • \(prog.formattedMB)" : "Preparing 320 kbps download..."))
+                        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.92))
+                    Spacer(minLength: 0)
                 }
-            } label: {
-                Group {
-                    if library.downloadingIDs.contains(track.id) {
-                        ProgressView()
-                            .tint(accent)
-                            .scaleEffect(0.75)
-                    } else if library.isDownloaded(track.id) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(accent)
-                    } else {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                }
-                .frame(width: 36, height: 36)
-                .background(.ultraThinMaterial, in: Circle())
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(accent.opacity(0.35), lineWidth: 0.7))
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            .buttonStyle(.plain)
-
-            Button {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                library.toggleFavorite(track)
-            } label: {
-                Image(systemName: library.isFavorite(track.id) ? "heart.fill" : "heart")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(library.isFavorite(track.id) ? accent : .white)
-                    .frame(width: 36, height: 36)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                showMoreSheet = true
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 26)
+        .padding(.horizontal, 24)
 
         if let err = player.errorMessage {
             HStack(spacing: 12) {
@@ -633,6 +707,53 @@ struct NowPlayingView: View {
                                         player.seek(to: line.time)
                                     }
                             }
+
+                            // Subtle source + live sync nudge bar at bottom of synced lyrics
+                            HStack(spacing: 10) {
+                                if let src = player.lyricsSource {
+                                    Text(src)
+                                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(.white.opacity(0.55))
+                                }
+                                Spacer()
+                                HStack(spacing: 6) {
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        player.lyricSyncOffset = max(-3.0, player.lyricSyncOffset - 0.25)
+                                    } label: {
+                                        Text("-0.25s")
+                                            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                                            .foregroundStyle(.white.opacity(0.85))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(.ultraThinMaterial, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        player.lyricSyncOffset = 0
+                                    } label: {
+                                        Text(player.lyricSyncOffset == 0 ? "Sync" : String(format: "%+.2fs", player.lyricSyncOffset))
+                                            .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                                            .foregroundStyle(player.lyricSyncOffset == 0 ? .white.opacity(0.65) : accent)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        player.lyricSyncOffset = min(3.0, player.lyricSyncOffset + 0.25)
+                                    } label: {
+                                        Text("+0.25s")
+                                            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                                            .foregroundStyle(.white.opacity(0.85))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(.ultraThinMaterial, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.top, 16)
                         }
                         .padding(.horizontal, 26)
                         .padding(.vertical, 36)
@@ -670,7 +791,7 @@ struct NowPlayingView: View {
 
     private var activeLyricIndex: Int? {
         guard !player.syncedLyrics.isEmpty else { return nil }
-        return player.syncedLyrics.lastIndex { $0.time <= player.currentTime + 0.35 }
+        return player.syncedLyrics.lastIndex { $0.time <= player.currentTime + player.lyricSyncOffset + 0.12 }
     }
 
     private var queueSection: some View {

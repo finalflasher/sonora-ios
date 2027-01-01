@@ -34,7 +34,7 @@ final class YouTubeMusicService {
     }
 
     // Chunked Range downloader (512 KB chunks) bypasses YouTube googlevideo un-ranged HTTP 403
-    private func downloadRangeChunked(stream: ResolvedStream, dest: URL) async -> (ok: Bool, size: Int64, statusCode: Int) {
+    private func downloadRangeChunked(stream: ResolvedStream, dest: URL, onProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async -> (ok: Bool, size: Int64, statusCode: Int) {
         let chunkSize: Int64 = 524_288 // 512 KB chunks
         let tmpDest = dest.appendingPathExtension("part")
         try? FileManager.default.removeItem(at: tmpDest)
@@ -62,6 +62,63 @@ final class YouTubeMusicService {
             req.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
 
             do {
+                if onProgress != nil && offset == 0 {
+                    // Use streaming bytes on first request so even HTTP 200 (non-Range) servers report smooth % & MB progress!
+                    let (asyncBytes, resp) = try await session.bytes(for: req)
+                    guard let http = resp as? HTTPURLResponse else {
+                        try? FileManager.default.removeItem(at: tmpDest)
+                        return (false, 0, -1)
+                    }
+                    guard (200..<300).contains(http.statusCode) else {
+                        try? FileManager.default.removeItem(at: tmpDest)
+                        return (false, 0, http.statusCode)
+                    }
+
+                    if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+                       let slash = cr.lastIndex(of: "/"),
+                       let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)) {
+                        totalLength = total
+                    } else if http.statusCode == 200, http.expectedContentLength > 0 {
+                        totalLength = http.expectedContentLength
+                    }
+
+                    var buffer = Data()
+                    buffer.reserveCapacity(65_536)
+                    var lastReported: Int64 = 0
+                    for try await byte in asyncBytes {
+                        if Task.isCancelled {
+                            try? FileManager.default.removeItem(at: tmpDest)
+                            return (false, 0, -999)
+                        }
+                        buffer.append(byte)
+                        if buffer.count >= 65_536 {
+                            handle.write(buffer)
+                            offset += Int64(buffer.count)
+                            buffer.removeAll(keepingCapacity: true)
+                            if offset - lastReported >= 65_536 {
+                                lastReported = offset
+                                onProgress?(offset, totalLength ?? 0)
+                            }
+                        }
+                    }
+                    if !buffer.isEmpty {
+                        handle.write(buffer)
+                        offset += Int64(buffer.count)
+                    }
+                    onProgress?(offset, totalLength ?? offset)
+
+                    if http.statusCode == 200 {
+                        break
+                    }
+                    if let total = totalLength, offset >= total {
+                        break
+                    }
+                    if offset < chunkSize && totalLength == nil {
+                        break
+                    }
+                    continue
+                }
+
                 let (data, resp) = try await session.data(for: req)
                 guard let http = resp as? HTTPURLResponse else {
                     try? FileManager.default.removeItem(at: tmpDest)
@@ -81,10 +138,11 @@ final class YouTubeMusicService {
                        let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)) {
                         totalLength = total
                     } else if http.statusCode == 200 {
-                        // Server sent entire payload in one response
+                        onProgress?(offset, offset)
                         break
                     }
                 }
+                onProgress?(offset, totalLength ?? 0)
 
                 if let total = totalLength, offset >= total {
                     break
@@ -135,8 +193,12 @@ final class YouTubeMusicService {
         }
     }
 
-    func downloadToDestination(stream: ResolvedStream, dest: URL) async -> Bool {
-        let res = await downloadRangeChunked(stream: stream, dest: dest)
+    func downloadToDestination(
+        stream: ResolvedStream,
+        dest: URL,
+        onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
+    ) async -> Bool {
+        let res = await downloadRangeChunked(stream: stream, dest: dest, onProgress: onProgress)
         return res.ok
     }
 
@@ -237,8 +299,8 @@ final class YouTubeMusicService {
         req.setValue("https://music.youtube.com", forHTTPHeaderField: "Origin")
         req.setValue("https://music.youtube.com/", forHTTPHeaderField: "Referer")
         req.setValue("67", forHTTPHeaderField: "X-YouTube-Client-Name")
-        req.setValue("1.20241120.01.00", forHTTPHeaderField: "X-YouTube-Client-Version")
-        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+        req.setValue("1.20260101.01.00", forHTTPHeaderField: "X-YouTube-Client-Version")
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
         attachAuthIfAvailable(to: &req)
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         return req
@@ -248,7 +310,7 @@ final class YouTubeMusicService {
         [
             "client": [
                 "clientName": "WEB_REMIX",
-                "clientVersion": "1.20241120.01.00",
+                "clientVersion": "1.20260101.01.00",
                 "hl": "en",
                 "gl": "IN"
             ]
@@ -368,10 +430,25 @@ final class YouTubeMusicService {
         }
     }
 
-    // MARK: - Two-Way YT Music Like Sync
+    // MARK: - Two-Way YT Music Like & Dislike Sync
+    enum TrackRating: String {
+        case like = "LIKE"
+        case dislike = "DISLIKE"
+        case indifferent = "INDIFFERENT"
+    }
+
     func rateTrack(videoID: String, liked: Bool) async -> Bool {
+        await rateTrack(videoID: videoID, rating: liked ? .like : .indifferent)
+    }
+
+    func rateTrack(videoID: String, rating: TrackRating) async -> Bool {
         guard YouTubeAuthManager.shared.cookieHeader != nil else { return false }
-        let endpoint = liked ? "like/like" : "like/removelike"
+        let endpoint: String
+        switch rating {
+        case .like: endpoint = "like/like"
+        case .dislike: endpoint = "like/dislike"
+        case .indifferent: endpoint = "like/removelike"
+        }
         let body: [String: Any] = [
             "context": webRemixContext,
             "target": ["videoId": videoID]
@@ -381,14 +458,118 @@ final class YouTubeMusicService {
             let (_, resp) = try await session.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
             if (200..<300).contains(code) {
-                AppLogger.record(.auth, "YT Music \(liked ? "liked" : "unliked") \(videoID)")
+                AppLogger.record(.auth, "YT Music rated \(videoID) -> \(rating.rawValue)")
                 return true
             }
-            AppLogger.record(.warn, "YT Music rate HTTP \(code)")
+            AppLogger.record(.warn, "YT Music rate (\(rating.rawValue)) HTTP \(code)")
         } catch {
             AppLogger.record(.warn, "YT Music rate error: \(error.localizedDescription)")
         }
         return false
+    }
+
+    /// Fetch live YouTube Music likeStatus ("LIKE" / "DISLIKE" / "INDIFFERENT") for the current track
+    func fetchTrackRating(videoID: String) async -> TrackRating? {
+        guard YouTubeAuthManager.shared.cookieHeader != nil else { return nil }
+        let body: [String: Any] = [
+            "context": webRemixContext,
+            "videoId": videoID,
+            "isAudioOnly": true
+        ]
+        do {
+            let req = try webRemixRequest(endpoint: "next", body: body)
+            let (data, resp) = try await session.data(for: req)
+            guard (200..<300).contains((resp as? HTTPURLResponse)?.statusCode ?? -1),
+                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return nil
+            }
+            if let statusStr = findFirstStringValue(forKey: "likeStatus", in: json),
+               let parsed = TrackRating(rawValue: statusStr.uppercased()) {
+                return parsed
+            }
+        } catch {}
+        return nil
+    }
+
+    /// Native YouTube Music Lyrics Fallback (exact videoID -> MPLYt_ browseId -> lyrics text)
+    func fetchYTMusicLyrics(videoID: String) async -> String? {
+        let nextBody: [String: Any] = [
+            "context": webRemixContext,
+            "videoId": videoID,
+            "isAudioOnly": true
+        ]
+        do {
+            let nextReq = try webRemixRequest(endpoint: "next", body: nextBody)
+            let (nextData, nextResp) = try await session.data(for: nextReq)
+            guard (200..<300).contains((nextResp as? HTTPURLResponse)?.statusCode ?? -1),
+                  let nextJson = try JSONSerialization.jsonObject(with: nextData) as? [String: Any],
+                  let lyricsBrowseID = findLyricsBrowseID(in: nextJson) else {
+                return nil
+            }
+
+            let browseBody: [String: Any] = [
+                "context": webRemixContext,
+                "browseId": lyricsBrowseID
+            ]
+            let browseReq = try webRemixRequest(endpoint: "browse", body: browseBody)
+            let (bData, bResp) = try await session.data(for: browseReq)
+            guard (200..<300).contains((bResp as? HTTPURLResponse)?.statusCode ?? -1),
+                  let bJson = try JSONSerialization.jsonObject(with: bData) as? [String: Any] else {
+                return nil
+            }
+            return findLyricsText(in: bJson)
+        } catch {
+            return nil
+        }
+    }
+
+    private func findFirstStringValue(forKey targetKey: String, in node: Any) -> String? {
+        if let dict = node as? [String: Any] {
+            if let s = dict[targetKey] as? String, !s.isEmpty { return s }
+            for (_, v) in dict {
+                if let found = findFirstStringValue(forKey: targetKey, in: v) { return found }
+            }
+        } else if let arr = node as? [Any] {
+            for item in arr {
+                if let found = findFirstStringValue(forKey: targetKey, in: item) { return found }
+            }
+        }
+        return nil
+    }
+
+    private func findLyricsBrowseID(in node: Any) -> String? {
+        if let dict = node as? [String: Any] {
+            if let bid = dict["browseId"] as? String, bid.hasPrefix("MPLYt") {
+                return bid
+            }
+            for (_, v) in dict {
+                if let found = findLyricsBrowseID(in: v) { return found }
+            }
+        } else if let arr = node as? [Any] {
+            for item in arr {
+                if let found = findLyricsBrowseID(in: item) { return found }
+            }
+        }
+        return nil
+    }
+
+    private func findLyricsText(in node: Any) -> String? {
+        if let dict = node as? [String: Any] {
+            if let shelf = dict["musicDescriptionShelfRenderer"] as? [String: Any],
+               let desc = shelf["description"] as? [String: Any],
+               let runs = desc["runs"] as? [[String: Any]] {
+                let text = runs.compactMap { $0["text"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.count > 20 { return text }
+            }
+            for (_, v) in dict {
+                if let found = findLyricsText(in: v) { return found }
+            }
+        } else if let arr = node as? [Any] {
+            for item in arr {
+                if let found = findLyricsText(in: item) { return found }
+            }
+        }
+        return nil
     }
 
     // MARK: - Signed-In YT Music Sync (Home, Liked Songs, Playlists, Albums)

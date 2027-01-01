@@ -31,13 +31,44 @@ final class YouTubeAuthManager: ObservableObject {
         UserDefaults.standard.string(forKey: "sonora_yt_sapisid_v1")
     }
 
-    nonisolated func sapisidHashHeader(origin: String = "https://music.youtube.com") -> String? {
-        guard let sid = sapisid, !sid.isEmpty else { return nil }
-        let ts = Int(Date().timeIntervalSince1970)
-        let input = "\(ts) \(sid) \(origin)"
+    nonisolated private func cookieValue(named name: String) -> String? {
+        guard let header = cookieHeader, !header.isEmpty else { return nil }
+        for part in header.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix(name + "=") {
+                let val = String(trimmed.dropFirst(name.count + 1))
+                if !val.isEmpty { return val }
+            }
+        }
+        return nil
+    }
+
+    nonisolated private func sha1Hex(_ input: String) -> String {
         let digest = Insecure.SHA1.hash(data: Data(input.utf8))
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
-        return "SAPISIDHASH \(ts)_\(hex)"
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated func sapisidHashHeader(origin: String = "https://music.youtube.com") -> String? {
+        let ts = Int(Date().timeIntervalSince1970)
+        var parts: [String] = []
+
+        // Parse all 3 Google SAPISID variants directly from saved cookies so like/dislike mutations never 401/403
+        let sidLegacy = cookieValue(named: "SAPISID") ?? sapisid
+        let sid1P = cookieValue(named: "__Secure-1PAPISID")
+        let sid3P = cookieValue(named: "__Secure-3PAPISID")
+
+        if let s = sidLegacy, !s.isEmpty {
+            parts.append("SAPISIDHASH \(ts)_\(sha1Hex("\(ts) \(s) \(origin)"))")
+        }
+        if let s1 = sid1P, !s1.isEmpty {
+            parts.append("SAPISID1PHASH \(ts)_\(sha1Hex("\(ts) \(s1) \(origin)"))")
+        }
+        if let s3 = sid3P, !s3.isEmpty {
+            parts.append("SAPISID3PHASH \(ts)_\(sha1Hex("\(ts) \(s3) \(origin)"))")
+        }
+
+        guard !parts.isEmpty else { return nil }
+        return parts.joined(separator: " ")
     }
 
     func saveSession(cookies: [HTTPCookie]) {
@@ -95,7 +126,7 @@ struct YouTubeLoginSheet: View {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     Image(systemName: auth.isSignedIn ? "checkmark.circle.fill" : "lock.shield")
-                        .foregroundStyle(auth.isSignedIn ? .green : Color(red: 0.98, green: 0.18, blue: 0.28))
+                        .foregroundStyle(auth.isSignedIn ? Color.green : Color.accentColor)
                     Text(statusText)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)

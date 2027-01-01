@@ -381,25 +381,39 @@ struct TrackRowView: View {
                 }
 
                 HStack(spacing: 4) {
-                    if showsDownloadButton && library.isDownloaded(track.id) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.caption2)
+                    if library.downloadingIDs.contains(track.id), let prog = library.downloadProgress[track.id] {
+                        Text(prog.totalBytes > 0
+                             ? "Downloading \(prog.percentInt)% • \(prog.formattedMB)"
+                             : (prog.downloadedBytes > 0 ? "Downloading • \(prog.formattedMB)" : "Starting download..."))
+                            .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(accent)
-                    }
-                    Text(track.artist)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    if !track.formattedDuration.isEmpty {
-                        Text("• \(track.formattedDuration)")
-                            .font(.caption2)
+                            .lineLimit(1)
+                    } else {
+                        if showsDownloadButton && library.isDownloaded(track.id) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(accent)
+                        }
+                        if library.isFavorite(track.id) {
+                            Image(systemName: "hand.thumbsup.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(accent)
+                        }
+                        Text(track.artist)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
-                    }
-                    if let sizeStr = library.formattedFileSize(for: track.id) {
-                        Text("• \(sizeStr)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .fixedSize()
+                            .lineLimit(1)
+                        if !track.formattedDuration.isEmpty {
+                            Text("• \(track.formattedDuration)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let sizeStr = library.formattedFileSize(for: track.id) {
+                            Text("• \(sizeStr)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                        }
                     }
                 }
             }
@@ -417,9 +431,21 @@ struct TrackRowView: View {
                 } label: {
                     Group {
                         if library.downloadingIDs.contains(track.id) {
-                            ProgressView()
-                                .tint(accent)
-                                .scaleEffect(0.72)
+                            let prog = library.downloadProgress[track.id]
+                            ZStack {
+                                Circle()
+                                    .stroke(.white.opacity(0.18), lineWidth: 2)
+                                    .frame(width: 26, height: 26)
+                                Circle()
+                                    .trim(from: 0, to: max(0.06, prog?.fraction ?? 0.06))
+                                    .stroke(accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                    .frame(width: 26, height: 26)
+                                    .animation(.easeOut(duration: 0.15), value: prog?.fraction ?? 0)
+                                Text("\(prog?.percentInt ?? 0)%")
+                                    .font(.system(size: 7.5, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(.white)
+                            }
                         } else if library.isDownloaded(track.id) {
                             Image(systemName: "arrow.down.circle.fill")
                                 .font(.system(size: 18, weight: .medium))
@@ -472,7 +498,7 @@ struct TrackRowView: View {
                 } label: {
                     Label(
                         library.isFavorite(track.id) ? "Remove Like" : "Like",
-                        systemImage: library.isFavorite(track.id) ? "heart.slash" : "heart"
+                        systemImage: library.isFavorite(track.id) ? "hand.thumbsup.fill" : "hand.thumbsup"
                     )
                 }
 
@@ -620,7 +646,7 @@ struct TrackContextMenuItems: View {
         } label: {
             Label(
                 library.isFavorite(track.id) ? "Remove Like" : "Like",
-                systemImage: library.isFavorite(track.id) ? "heart.slash" : "heart"
+                systemImage: library.isFavorite(track.id) ? "hand.thumbsup.fill" : "hand.thumbsup"
             )
         }
 
