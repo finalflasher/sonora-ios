@@ -20,6 +20,15 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "3.3.3",
+          "buildVersion": "36",
+          "date": "2027-01-02T09:51:45Z",
+          "localizedDescription": "Sonora v3.3.3 (Build 36) \u2014 Precompiled regexes, ImageIO downsampling cache, pure-Swift HSV palette extraction, bounded Lock Screen cache, and debounced background persistence.",
+          "downloadURL": "https://github.com/finalflasher/sonora-ios/releases/download/v3.3.3/Sonora.ipa",
+          "size": 1602263,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "3.3.2",
           "buildVersion": "35",
           "date": "2027-01-02T09:26:57Z",
@@ -143,15 +152,6 @@
           "localizedDescription": "Sonora v3.1.0 (Build 21)",
           "downloadURL": "https://github.com/finalflasher/sonora-ios/releases/download/v3.1.0/Sonora.ipa",
           "size": 1169639,
-          "minOSVersion": "17.0"
-        },
-        {
-          "version": "3.0.1",
-          "buildVersion": "20",
-          "date": "2026-12-26T19:45:48Z",
-          "localizedDescription": "Sonora v3.0.1 (Build 20)",
-          "downloadURL": "https://github.com/finalflasher/sonora-ios/releases/download/v3.0.1/Sonora.ipa",
-          "size": 1177156,
           "minOSVersion": "17.0"
         }
       ]
