@@ -49,6 +49,7 @@ final class AudioPlayerManager: ObservableObject {
     var spectrumBars: [CGFloat] = Array(repeating: 0.06, count: 36)
     private var engineFFT: RealTimeFFTProcessor?
     private var isVisualizerVisible: Bool = false
+    private var activeVisualizerOwnerID: UUID? = nil
     private var isDismissDragging: Bool = false
     private var isAppInForeground: Bool = true
     private var tapRemovalTask: Task<Void, Never>?
@@ -530,10 +531,31 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    func setVisualizerVisible(_ visible: Bool) {
-        guard isVisualizerVisible != visible else { return }
-        isVisualizerVisible = visible
-        syncVisualizerLifecycle(immediateTapRemoval: false)
+    func setVisualizerVisible(_ visible: Bool, ownerID: UUID? = nil) {
+        if visible {
+            activeVisualizerOwnerID = ownerID
+            let changed = !isVisualizerVisible
+            isVisualizerVisible = true
+            if changed {
+                syncVisualizerLifecycle(immediateTapRemoval: false)
+            }
+            ensureVisualizerRunningIfVisible()
+        } else {
+            if let ownerID, let active = activeVisualizerOwnerID, active != ownerID {
+                return
+            }
+            activeVisualizerOwnerID = nil
+            guard isVisualizerVisible else { return }
+            isVisualizerVisible = false
+            syncVisualizerLifecycle(immediateTapRemoval: false)
+        }
+    }
+
+    private func ensureVisualizerRunningIfVisible() {
+        visualizer.setPlaybackActive(isPlaying)
+        if isVisualizerEffectivelyActive && isUsingEngine && !tapInstalled {
+            reinstallEngineVisualizerTap()
+        }
     }
 
     func setDismissDragging(_ dragging: Bool) {
@@ -793,6 +815,7 @@ final class AudioPlayerManager: ObservableObject {
             startPlayback(of: track, expandRadioIfNeeded: false, initialSeekTime: currentTime, autoPlay: true)
             return
         }
+        ensureVisualizerRunningIfVisible()
         updateNowPlayingInfo()
         syncLiveActivity(force: true)
         savePlaybackState(immediate: true)
@@ -835,6 +858,9 @@ final class AudioPlayerManager: ObservableObject {
             fallbackPlayer?.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
         }
         currentTime = clamped
+        if isPlaying {
+            ensureVisualizerRunningIfVisible()
+        }
         updateNowPlayingInfo()
         syncLiveActivity(force: true)
         savePlaybackState(immediate: true)
@@ -1749,6 +1775,7 @@ final class AudioPlayerManager: ObservableObject {
         fadingOutEngineNode = outgoingNode
 
         runEqualPowerEngineCrossfade(outgoingNode: outgoingNode, incomingNode: incomingNode, startOutVol: startOutVol, duration: cfDuration)
+        ensureVisualizerRunningIfVisible()
         startEngineProgressTimer()
         updateNowPlayingInfo()
         syncLiveActivity(force: true)
@@ -2053,6 +2080,7 @@ final class AudioPlayerManager: ObservableObject {
                 isPlaying = false
             }
             isLoadingStream = false
+            ensureVisualizerRunningIfVisible()
             startEngineProgressTimer()
             updateNowPlayingInfo()
             syncLiveActivity(force: true)
@@ -2336,6 +2364,7 @@ final class AudioPlayerManager: ObservableObject {
             isPlaying = false
         }
         isLoadingStream = false
+        ensureVisualizerRunningIfVisible()
         updateNowPlayingInfo()
         syncLiveActivity(force: true)
     }
@@ -2435,6 +2464,7 @@ final class AudioPlayerManager: ObservableObject {
         qualityInspectTask = nil
         fallbackPlayer?.pause()
         fallbackPlayer = nil
+        removeEngineVisualizerTap()
         decayMeters()
     }
 

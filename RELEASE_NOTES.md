@@ -1,5 +1,13 @@
 # Sonora iOS Release Notes
 
+## v3.3.1 (Build 34) — 2027-01-02
+
+### Audio Visualizer Reliability Fix (Regression from v3.3.0)
+- **Fixed Frozen Visualizer Canvas (`ArtworkBackgroundView`, `RealTimeSpectrumAnalyzer`)**: Snapshotted value-type `bars` and a monotonic `frameRevision` token in `VisualizerBarsCanvasView.body` before entering `Canvas` so SwiftUI's `Canvas` diff reliably redraws at 60fps on every moving frame while still emitting at most one `objectWillChange` per moving frame to the isolated leaf view.
+- **Fixed Premature `CADisplayLink` Shutdown & Restart Races (`RealTimeSpectrumAnalyzer`, `AudioPlayerManager`)**: Removed the Frame-1 0.65s idle auto-stop while actively playing (which killed `CADisplayLink` at 16ms before the first FFT frame arrived and never restarted it), kept `CADisplayLink` alive across track switches, buffering, seeks, and crossfades, and added `ensureVisualizerRunningIfVisible()` on engine start, dual-node crossfade, `AVPlayer` attach, resume, and seek while removing stale engine taps in `cleanupAllPlayers()`.
+- **Fixed Rapid Minimise/Reopen Visibility Race (`NowPlayingView`, `AudioPlayerManager`)**: Added per-instance `visualizerOwnerID` ownership to `setVisualizerVisible(_:ownerID:)` so a delayed `.onDisappear` from an outgoing player dismissal transition can never clobber a newly opened player's active visualizer.
+- **Preserved All v3.3.0 Performance Wins**: Off-audio-thread vDSP FFT, zero hot-path allocations, strict visibility gating (zero tap/FFT/`CADisplayLink`/publishing when in lyrics, minimised, toggled OFF, or backgrounded), transform-only 120fps swipe-down with drag freeze/snap-back resume, and live 60fps Visualizer Settings preview.
+
 ## v3.3.0 (Build 33) — 2027-01-02
 
 ### Instant Lyrics Positioning & Zero Background Scrolling Resources

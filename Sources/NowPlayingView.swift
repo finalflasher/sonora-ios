@@ -161,6 +161,7 @@ private struct NowPlayingContentView: View, Equatable {
     @State private var showArtistSheet: Bool = false
     @State private var showAlbumSheet: Bool = false
     @State private var lyricsAtTop: Bool = true
+    @State private var visualizerOwnerID = UUID()
 
     private var accent: Color { player.accentColor }
     private var secondaryAccent: Color { player.secondaryAccentColor }
@@ -295,10 +296,10 @@ private struct NowPlayingContentView: View, Equatable {
             }
             player.visualizer.sensitivity = library.visualizerSensitivity
             player.visualizer.smoothness = library.visualizerSmoothness
-            player.setVisualizerVisible(shouldRunVisualizer)
+            player.setVisualizerVisible(shouldRunVisualizer, ownerID: visualizerOwnerID)
         }
         .onDisappear {
-            player.setVisualizerVisible(false)
+            player.setVisualizerVisible(false, ownerID: visualizerOwnerID)
             player.setDismissDragging(false)
             library.downloadProgressStore.setInteractionPaused(false)
         }
@@ -308,13 +309,13 @@ private struct NowPlayingContentView: View, Equatable {
                 lyricsAtTop = true
                 dragGate.lyricsAtTop = true
             }
-            player.setVisualizerVisible(shouldRunVisualizer)
+            player.setVisualizerVisible(shouldRunVisualizer, ownerID: visualizerOwnerID)
         }
         .onChange(of: library.showAudioVisualizer) { _, _ in
-            player.setVisualizerVisible(shouldRunVisualizer)
+            player.setVisualizerVisible(shouldRunVisualizer, ownerID: visualizerOwnerID)
         }
         .onChange(of: scenePhase) { _, _ in
-            player.setVisualizerVisible(shouldRunVisualizer)
+            player.setVisualizerVisible(shouldRunVisualizer, ownerID: visualizerOwnerID)
         }
         .onChange(of: isDraggingSlider) { _, dragging in
             dragGate.isDraggingSlider = dragging

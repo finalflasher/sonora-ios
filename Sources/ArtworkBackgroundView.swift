@@ -495,8 +495,11 @@ private struct VisualizerBarsCanvasView: View {
     let opacityLevel: Double
 
     var body: some View {
+        // Snapshot value-type bars + revision in body so SwiftUI's Canvas diff always redraws on frame ticks
+        let src = visualizer.bars
+        let revision = visualizer.frameRevision
         Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, size in
-            let src = visualizer.bars
+            let _ = revision
             let srcCount = src.count
             let count = max(16, min(74, barCount))
             guard srcCount > 0, size.width > 0, size.height > 0 else { return }

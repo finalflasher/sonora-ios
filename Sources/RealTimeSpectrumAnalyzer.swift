@@ -130,6 +130,7 @@ private final class VisualizerDisplayLinkProxy: NSObject {
 @MainActor
 final class VisualizerModel: ObservableObject {
     private(set) var bars: [CGFloat] = Array(repeating: 0.04, count: VisualizerFrameRing.bandCount)
+    private(set) var frameRevision: UInt64 = 0
 
     let fftGate = VisualizerGate()
     let frameRing = VisualizerFrameRing()
@@ -170,7 +171,6 @@ final class VisualizerModel: ObservableObject {
     }
 
     func setPlaybackActive(_ playing: Bool) {
-        guard isPlaybackActive != playing else { return }
         isPlaybackActive = playing
         fftGate.isActive = isVisibleActive && !isInteractionPaused && isPlaybackActive
         if playing && shouldRunDisplayLink {
@@ -230,6 +230,7 @@ final class VisualizerModel: ObservableObject {
             for i in 0..<bars.count {
                 bars[i] = 0.04
             }
+            frameRevision &+= 1
         }
     }
 
@@ -279,17 +280,25 @@ final class VisualizerModel: ObservableObject {
             for i in 0..<bars.count {
                 bars[i] = rawPopScratch[i]
             }
+            frameRevision &+= 1
         }
 
-        if !popped && (now - frameRing.lastSignalTimestamp()) > 0.65 && !anyMoving {
+        // Keep CADisplayLink alive while visibly active and playing (through startup, buffering,
+        // track switches, seeks, and quiet passages); stop only once paused and settled at floor.
+        if !isPlaybackActive && !anyMoving {
             stopDisplayLink()
         }
     }
 
     func reset() {
-        stopDisplayLink()
         frameRing.clear()
         resetBarsToFloor()
+        if shouldRunDisplayLink && isPlaybackActive {
+            fftGate.isActive = true
+            ensureDisplayLink()
+        } else {
+            stopDisplayLink()
+        }
     }
 }
 
