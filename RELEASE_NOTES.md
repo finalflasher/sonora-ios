@@ -1,5 +1,15 @@
 # Sonora iOS Release Notes
 
+## v3.3.2 (Build 35) — 2027-01-02
+
+### Thumbnail Clipping & Bounds Fix (Downloads, Mini Player & All Artwork Surfaces)
+- **Fixed Non-Square Artwork Bleed at Shared Component Level (`ArtworkImageView`)**: Replaced `Group { Image.resizable().scaledToFill() }.clipped().clipShape(...)` (where `.scaledToFill()` expanded 16:9 / 4:3 YouTube thumbnails past the caller's `.frame(width:height:)` before clipping, causing `±20pt` bleed over titles/controls in Downloads `TrackRowView` and `±17pt` bleed in the Mini Player) with a layout-defining `Color.clear` base + `.overlay { Image.resizable().scaledToFill() }.clipped().clipShape(...)`. Every placeholder and loaded image now strictly occupies and clips to the exact requested rounded frame across Downloads, Mini Player, Home, Library, Search, Queue, Now Playing, and Artist/Album views with zero layout shift.
+- **Clipped Mini-Player Track-Change Transitions (`SwipeableMiniPlayerBar`)**: Enclosed the animated `[thumbnail + title/artist]` slot in a `.clipped()` leading container and clipped the mini-player card interior to its `20pt` continuous rounded rectangle (preserving the outer shadow) so horizontal swipe / track-switch `.move` transitions never overlap the Play/Pause or Next controls or extend outside the bar.
+
+### Audio Interruption & User-Pause Fidelity Fix
+- **Never Auto-Resume User-Paused Playback After Interruptions (`AudioPlayerManager`)**: Added explicit `isUserPaused` and `shouldResumeAfterInterruption` state tracking in `observeAudioInterruptions()`, splitting user-initiated `pause()` (including Sleep Timer, Lock Screen/Control Centre/AirPods Pause, paused relaunch restore, and headphone disconnect) from `pauseForSystemInterruption()`. On `.began`, Sonora only arms auto-resume when playback was actively running and not user-paused (preserving state across nested interruptions); on `.ended`, it resumes ONLY when `shouldResumeAfterInterruption && !isUserPaused` AND iOS provides `.shouldResume`. A song paused before or during an Instagram video, call, Siri, alarm, or other app audio now stays strictly paused until explicit Play.
+- **Headphone Disconnect & Paused Track-Skip Fidelity (`AudioPlayerManager`)**: Handled `AVAudioSession.RouteChangeReason.oldDeviceUnavailable` by calling `pause()` (so unplugging headphones or removing AirPods pauses and stays paused on reconnect), guarded `handleEngineConfigurationChange()` and async `AVPlayer`/`WebKit` ready callbacks with `!isUserPaused`, and updated `nextTrack()` / `previousTrack()` so manually skipping while paused loads the target track in a paused state instead of unexpectedly starting playback.
+
 ## v3.3.1 (Build 34) — 2027-01-02
 
 ### Audio Visualizer Reliability Fix (Regression from v3.3.0)

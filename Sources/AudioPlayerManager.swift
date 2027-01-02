@@ -52,6 +52,8 @@ final class AudioPlayerManager: ObservableObject {
     private var activeVisualizerOwnerID: UUID? = nil
     private var isDismissDragging: Bool = false
     private var isAppInForeground: Bool = true
+    private var shouldResumeAfterInterruption: Bool = false
+    private var isUserPaused: Bool = false
     private var tapRemovalTask: Task<Void, Never>?
 
     private var isVisualizerEffectivelyActive: Bool {
@@ -457,10 +459,16 @@ final class AudioPlayerManager: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if type == .began {
-                    self.savePlaybackState(immediate: true)
-                    self.pause()
+                    let wasActivelyPlaying = self.isPlaying && !self.isUserPaused
+                    self.shouldResumeAfterInterruption = (self.isPlaying || self.shouldResumeAfterInterruption) && !self.isUserPaused
+                    if wasActivelyPlaying {
+                        self.savePlaybackState(immediate: true)
+                        self.pauseForSystemInterruption()
+                    }
                 } else if type == .ended {
-                    if AVAudioSession.InterruptionOptions(rawValue: optVal).contains(.shouldResume) {
+                    let canResume = self.shouldResumeAfterInterruption && !self.isUserPaused
+                    self.shouldResumeAfterInterruption = false
+                    if canResume && AVAudioSession.InterruptionOptions(rawValue: optVal).contains(.shouldResume) {
                         self.configureAudioSession(force: true)
                         self.resume()
                     }
@@ -474,9 +482,15 @@ final class AudioPlayerManager: ObservableObject {
             forName: AVAudioSession.routeChangeNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
+            let reasonRaw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            let reason = reasonRaw.flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) }
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                if reason == .oldDeviceUnavailable {
+                    // AirPods / headphones disconnected: pause and treat as user-paused (never auto-resume on reconnect)
+                    self.pause()
+                }
                 self.syncEQProfileForCurrentRoute(applyToEngine: true)
                 self.savePlaybackState(immediate: true)
             }
@@ -622,7 +636,7 @@ final class AudioPlayerManager: ObservableObject {
     private func handleEngineConfigurationChange() {
         guard isUsingEngine else { return }
         reinstallEngineVisualizerTap()
-        guard isPlaying else { return }
+        guard isPlaying && !isUserPaused else { return }
         do {
             engine.prepare()
             try engine.start()
@@ -756,6 +770,18 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func pause() {
+        isUserPaused = true
+        shouldResumeAfterInterruption = false
+        performPauseActions()
+    }
+
+    private func pauseForSystemInterruption() {
+        // System interruption pause: preserves isUserPaused == false & shouldResumeAfterInterruption == true
+        // so .ended with .shouldResume can resume ONLY if the user did not manually pause.
+        performPauseActions()
+    }
+
+    private func performPauseActions() {
         stopCrossfadeOverlay(restoreIncomingVolume: true)
         if isVideoMode {
             videoPlayer?.pause()
@@ -774,6 +800,8 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func resume() {
+        isUserPaused = false
+        shouldResumeAfterInterruption = false
         // Lazy-start a track that was restored in paused state on app launch
         if let pendingID = pendingRestoreTrackID,
            let track = currentTrack,
@@ -872,14 +900,21 @@ final class AudioPlayerManager: ObservableObject {
             pause()
             return
         }
-        nextTrack()
+        nextTrack(forceAutoPlay: true)
     }
 
-    func nextTrack() {
+    func nextTrack(forceAutoPlay: Bool = false) {
         guard !queue.isEmpty else { return }
+        let shouldAutoPlay = forceAutoPlay || isPlaying
+        shouldResumeAfterInterruption = false
+        if !shouldAutoPlay {
+            isUserPaused = true
+        }
         if repeatMode == .one {
             seek(to: 0)
-            resume()
+            if shouldAutoPlay {
+                resume()
+            }
             return
         }
 
@@ -889,7 +924,7 @@ final class AudioPlayerManager: ObservableObject {
                 nextIdx = (currentIndex + 1) % queue.count
             }
             currentIndex = nextIdx
-            startPlayback(of: queue[currentIndex], expandRadioIfNeeded: false)
+            startPlayback(of: queue[currentIndex], expandRadioIfNeeded: false, autoPlay: shouldAutoPlay)
             return
         }
 
@@ -915,13 +950,13 @@ final class AudioPlayerManager: ObservableObject {
         if currentIndex + 1 < queue.count {
             radioTopUpAttempts = 0
             currentIndex += 1
-            startPlayback(of: queue[currentIndex], expandRadioIfNeeded: false)
+            startPlayback(of: queue[currentIndex], expandRadioIfNeeded: false, autoPlay: shouldAutoPlay)
             if library?.filterAICovers == true && isRadioMixActive {
                 topUpRadioQueueIfNeeded()
             }
         } else if repeatMode == .all {
             currentIndex = 0
-            startPlayback(of: queue[0], expandRadioIfNeeded: false)
+            startPlayback(of: queue[0], expandRadioIfNeeded: false, autoPlay: shouldAutoPlay)
         } else if (isRadioMixActive || (library?.autoplayEnabled ?? true)), let cur = currentTrack {
             guard radioTopUpAttempts < 2 else {
                 radioTopUpAttempts = 0
@@ -949,7 +984,7 @@ final class AudioPlayerManager: ObservableObject {
                     self.radioTrackIDs.formUnion(fresh.map(\.id))
                     self.isRadioMixActive = true
                     self.currentIndex += 1
-                    self.startPlayback(of: self.queue[self.currentIndex], expandRadioIfNeeded: false)
+                    self.startPlayback(of: self.queue[self.currentIndex], expandRadioIfNeeded: false, autoPlay: shouldAutoPlay)
                     self.enrichUpcomingRadioQueue()
                 } else {
                     self.radioTopUpAttempts = 0
@@ -969,6 +1004,11 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func previousTrack() {
+        let shouldAutoPlay = isPlaying
+        shouldResumeAfterInterruption = false
+        if !shouldAutoPlay {
+            isUserPaused = true
+        }
         if currentTime > 3.0 {
             seek(to: 0)
             return
@@ -976,10 +1016,10 @@ final class AudioPlayerManager: ObservableObject {
         guard !queue.isEmpty else { return }
         if currentIndex > 0 {
             currentIndex -= 1
-            startPlayback(of: queue[currentIndex], expandRadioIfNeeded: false)
+            startPlayback(of: queue[currentIndex], expandRadioIfNeeded: false, autoPlay: shouldAutoPlay)
         } else if repeatMode == .all {
             currentIndex = queue.count - 1
-            startPlayback(of: queue[currentIndex], expandRadioIfNeeded: false)
+            startPlayback(of: queue[currentIndex], expandRadioIfNeeded: false, autoPlay: shouldAutoPlay)
         } else {
             seek(to: 0)
         }
@@ -1392,6 +1432,8 @@ final class AudioPlayerManager: ObservableObject {
 
     // MARK: - Core Playback Start (Zero-Interruption Resolve + True Overlapping Crossfade)
     private func startPlayback(of track: Track, expandRadioIfNeeded: Bool, initialSeekTime: TimeInterval = 0, autoPlay: Bool = true) {
+        shouldResumeAfterInterruption = false
+        isUserPaused = !autoPlay
         // Final playback-boundary guard for radio-sourced tracks (never blocks explicit manual plays)
         if library?.filterAICovers == true && radioTrackIDs.contains(track.id) {
             let assessment = AISlopDetector.shared.evaluate(track: track)
@@ -2257,7 +2299,7 @@ final class AudioPlayerManager: ObservableObject {
                         avPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
                             Task { @MainActor [weak self] in
                                 guard let self else { return }
-                                if autoPlay {
+                                if autoPlay && !self.isUserPaused && self.playbackGeneration == gen {
                                     avPlayer.play()
                                     self.isPlaying = true
                                 }
@@ -2399,7 +2441,12 @@ final class AudioPlayerManager: ObservableObject {
         wk.onReady = { [weak self] in
             guard let self, self.currentTrack?.id == track.id else { return }
             self.isLoadingStream = false
-            self.isPlaying = true
+            if self.isUserPaused {
+                wk.pause()
+                self.isPlaying = false
+            } else {
+                self.isPlaying = true
+            }
             self.updateNowPlayingInfo()
         }
         wk.onTimeUpdate = { [weak self] ct, dur, playing in
@@ -2818,6 +2865,8 @@ final class AudioPlayerManager: ObservableObject {
         } else {
             pendingRestoreTrackID = track.id
             isPlaying = false
+            isUserPaused = true
+            shouldResumeAfterInterruption = false
             if let lib = library, lib.isDownloaded(track.id) {
                 let localURL = lib.localAudioURL(for: track.id)
                 if FileManager.default.fileExists(atPath: localURL.path) {

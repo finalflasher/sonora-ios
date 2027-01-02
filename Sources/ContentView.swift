@@ -226,34 +226,37 @@ struct SwipeableMiniPlayerBar: View {
 
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                // Animated track identity: artwork + titles slide/crossfade
-                // in the swipe direction instead of swapping abruptly.
-                HStack(spacing: 12) {
-                    ArtworkImageView(url: track.highResArtworkURL, cornerRadius: 10)
-                        .frame(width: 44, height: 44)
-                        .shadow(color: accent.opacity(0.35), radius: 6, y: 2)
+                // Animated track identity: clipped to its leading slot so horizontal track-change
+                // transitions never slide over the Play/Pause or Next buttons or outside the bar.
+                ZStack(alignment: .leading) {
+                    HStack(spacing: 12) {
+                        ArtworkImageView(url: track.highResArtworkURL, cornerRadius: 10)
+                            .frame(width: 44, height: 44)
+                            .shadow(color: accent.opacity(0.35), radius: 6, y: 2)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(track.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(track.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
 
-                        Text(track.artist)
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.68))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                            Text(track.artist)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.68))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: 0)
                     }
+                    .id(track.id)
+                    .transition(.asymmetric(
+                        insertion: .move(edge: swipeDirection > 0 ? .trailing : .leading).combined(with: .opacity),
+                        removal: .move(edge: swipeDirection > 0 ? .leading : .trailing).combined(with: .opacity)
+                    ))
                 }
-                .id(track.id)
-                .transition(.asymmetric(
-                    insertion: .move(edge: swipeDirection > 0 ? .trailing : .leading).combined(with: .opacity),
-                    removal: .move(edge: swipeDirection > 0 ? .leading : .trailing).combined(with: .opacity)
-                ))
-
-                Spacer(minLength: 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipped()
 
                 if player.isLoadingStream {
                     ProgressView()
@@ -308,6 +311,7 @@ struct SwipeableMiniPlayerBar: View {
             .padding(.bottom, 4)
         }
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(
@@ -390,6 +394,8 @@ struct TrackRowView: View {
                         .foregroundStyle(accent)
                 }
             }
+            .frame(width: 52, height: 52)
+            .clipped()
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {

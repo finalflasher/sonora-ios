@@ -286,17 +286,22 @@ struct ArtworkImageView: View {
     }
 
     var body: some View {
-        Group {
-            if let img = syncImage() {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                placeholder
+        // Color.clear adopts the caller's exact proposed bounds; placing the scaledToFill
+        // image inside .overlay keeps layout size fixed for square & non-square (16:9 / 4:3)
+        // artwork so .clipped()/.clipShape() strictly clip to the intended frame with zero bleed.
+        Color.clear
+            .overlay {
+                if let img = syncImage() {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    placeholder
+                }
             }
-        }
-        .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .task(id: requestKey) {
             guard let url else { return }
             let primaryKey = url.absoluteString
