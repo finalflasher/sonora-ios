@@ -13,17 +13,10 @@ struct LibraryView: View {
 
     private var accent: Color { player.accentColor }
 
-    private var downloadsRowSubtitle: String {
-        if library.downloadingIDs.isEmpty {
-            return library.downloadedIDs.isEmpty
-                ? "0 songs • \(library.formattedAvailableStorage) free"
-                : "\(library.downloadedIDs.count) songs • \(library.formattedTotalDownloadsSize) used"
-        }
-        if let firstID = library.downloadingIDs.first,
-           let prog = library.downloadProgress[firstID], prog.totalBytes > 0 {
-            return "Downloading \(prog.percentInt)% • \(prog.formattedMB)"
-        }
-        return "Downloading \(library.downloadingIDs.count) song(s)..."
+    private var idleDownloadsRowSubtitle: String {
+        library.downloadedIDs.isEmpty
+            ? "0 songs • \(library.formattedAvailableStorage) free"
+            : "\(library.downloadedIDs.count) songs • \(library.formattedTotalDownloadsSize) used"
     }
 
     var body: some View {
@@ -45,11 +38,18 @@ struct LibraryView: View {
                                     .font(.body.weight(.semibold))
                                     .lineLimit(1)
                                     .truncationMode(.tail)
-                                Text(downloadsRowSubtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
+                                if library.downloadingIDs.isEmpty {
+                                    Text(idleDownloadsRowSubtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                } else {
+                                    LibraryDownloadsSubtitleView(
+                                        progressStore: library.downloadProgressStore,
+                                        activeCount: library.downloadingIDs.count
+                                    )
+                                }
                             }
                             .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
                             Spacer(minLength: 8)
@@ -234,6 +234,9 @@ struct LibraryView: View {
                 Button("Cancel", role: .cancel) {
                     newPlaylistName = ""
                 }
+            }
+            .onAppear {
+                library.refreshStorageStatsIfNeeded()
             }
             .task {
                 if auth.isSignedIn && ytPlaylists.isEmpty && ytAlbums.isEmpty {
@@ -460,4 +463,25 @@ struct TrackCollectionDetailView: View {
         )
     }
 
+}
+
+
+/// Isolated leaf view for the Library Downloads row subtitle while downloads are active.
+private struct LibraryDownloadsSubtitleView: View {
+    @ObservedObject var progressStore: DownloadProgressStore
+    let activeCount: Int
+
+    var body: some View {
+        let text: String = {
+            if let prog = progressStore.summaryProgress, prog.totalBytes > 0 {
+                return "Downloading \(prog.percentInt)% • \(prog.formattedMB)"
+            }
+            return "Downloading \(activeCount) song(s)..."
+        }()
+        Text(text)
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
 }

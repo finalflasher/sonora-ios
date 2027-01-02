@@ -418,6 +418,7 @@ struct BreathingMeshBackdrop: View {
                     endPoint: .bottom
                 )
             }
+            .drawingGroup()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
         }
@@ -446,10 +447,11 @@ struct BeatReactiveArtworkView: View {
     }
 }
 
-/// Full-Artwork Overlaid Faded 40-Bar High-Sensitivity Real-Time FFT Visualizer
+/// Full-Artwork Overlaid Faded High-Sensitivity Real-Time FFT Visualizer
+/// Outer container holds the static bottom scrim; only the leaf Canvas observes `visualizer` at 60fps.
 /// Left = Bass (32-220Hz), Center = Vocals (220Hz-3.8kHz), Right = Treble (3.8-15.5kHz)
 struct AudioSpectrumVisualizerView: View {
-    @ObservedObject var visualizer: VisualizerModel
+    let visualizer: VisualizerModel
     let isPlaying: Bool
     let accent: Color
     var secondaryAccent: Color? = nil
@@ -459,7 +461,7 @@ struct AudioSpectrumVisualizerView: View {
     var body: some View {
         let second = secondaryAccent ?? accent
         ZStack(alignment: .bottom) {
-            // Subtle bottom fade scrim so artwork remains vivid while thin spectrum bars stay legible
+            // Static bottom fade scrim (never re-evaluated on 60fps bar ticks)
             LinearGradient(
                 colors: [
                     Color.clear,
@@ -470,58 +472,75 @@ struct AudioSpectrumVisualizerView: View {
                 endPoint: .bottom
             )
 
-            Canvas { context, size in
-                let src = visualizer.bars
-                let srcCount = src.count
-                let count = max(16, min(60, barCount))
-                guard srcCount > 0, size.width > 0, size.height > 0 else { return }
-
-                let insetX: CGFloat = 14
-                let usableW = max(1, size.width - insetX * 2)
-                let barWidth: CGFloat = count <= 28 ? 3.2 : (count >= 48 ? 1.8 : 2.3)
-                let totalBarsW = CGFloat(count) * barWidth
-                let spacing = max(1.6, (usableW - totalBarsW) / CGFloat(max(1, count - 1)))
-                let maxH = size.height * 0.88
-                let minH: CGFloat = 3.0
-
-                let shading = GraphicsContext.Shading.linearGradient(
-                    Gradient(colors: [accent, second]),
-                    startPoint: CGPoint(x: insetX, y: size.height),
-                    endPoint: CGPoint(x: size.width - insetX, y: size.height)
-                )
-
-                for i in 0..<count {
-                    // Smooth linear resampling from 40 FFT bands to live user barCount
-                    let pos = count > 1 ? Double(i) * Double(srcCount - 1) / Double(count - 1) : 0
-                    let lo = Int(floor(pos))
-                    let hi = min(srcCount - 1, lo + 1)
-                    let frac = CGFloat(pos - Double(lo))
-                    let sampled = src[lo] * (1 - frac) + src[hi] * frac
-                    let raw = isPlaying ? max(0.04, min(1.0, sampled)) : 0.04
-
-                    let h = max(minH, raw * maxH)
-                    let x = insetX + CGFloat(i) * (barWidth + spacing)
-                    let y = size.height - h - 10
-                    let rect = CGRect(x: x, y: y, width: barWidth, height: h)
-                    let path = Path(roundedRect: rect, cornerRadius: barWidth * 0.5)
-                    let alpha = min(1.0, (0.24 + Double(raw) * 0.62) * opacityLevel)
-
-                    var barCtx = context
-                    barCtx.opacity = alpha
-                    barCtx.fill(path, with: shading)
-                }
-            }
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.0),
-                        .init(color: .black.opacity(0.75), location: 0.25),
-                        .init(color: .black, location: 1.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+            VisualizerBarsCanvasView(
+                visualizer: visualizer,
+                isPlaying: isPlaying,
+                accent: accent,
+                secondary: second,
+                barCount: barCount,
+                opacityLevel: opacityLevel
             )
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Leaf 60fps Canvas that directly renders top-edge fade without an offscreen `.mask()` pass.
+private struct VisualizerBarsCanvasView: View {
+    @ObservedObject var visualizer: VisualizerModel
+    let isPlaying: Bool
+    let accent: Color
+    let secondary: Color
+    let barCount: Int
+    let opacityLevel: Double
+
+    var body: some View {
+        Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, size in
+            let src = visualizer.bars
+            let srcCount = src.count
+            let count = max(16, min(74, barCount))
+            guard srcCount > 0, size.width > 0, size.height > 0 else { return }
+
+            let insetX: CGFloat = 14
+            let usableW = max(1, size.width - insetX * 2)
+            let barWidth: CGFloat = count <= 28 ? 3.2 : (count >= 48 ? 1.8 : 2.3)
+            let totalBarsW = CGFloat(count) * barWidth
+            let spacing = max(1.6, (usableW - totalBarsW) / CGFloat(max(1, count - 1)))
+            let maxH = size.height * 0.88
+            let minH: CGFloat = 3.0
+            let fadeBandY = size.height * 0.25
+
+            let shading = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: [accent, secondary]),
+                startPoint: CGPoint(x: insetX, y: size.height),
+                endPoint: CGPoint(x: size.width - insetX, y: size.height)
+            )
+
+            for i in 0..<count {
+                // Smooth linear resampling from 40 FFT bands to live user barCount
+                let pos = count > 1 ? Double(i) * Double(srcCount - 1) / Double(count - 1) : 0
+                let lo = Int(floor(pos))
+                let hi = min(srcCount - 1, lo + 1)
+                let frac = CGFloat(pos - Double(lo))
+                let sampled = src[lo] * (1 - frac) + src[hi] * frac
+                let raw = isPlaying ? max(0.04, min(1.0, sampled)) : 0.04
+
+                let h = max(minH, raw * maxH)
+                let x = insetX + CGFloat(i) * (barWidth + spacing)
+                let y = size.height - h - 10
+                let rect = CGRect(x: x, y: y, width: barWidth, height: h)
+                let path = Path(roundedRect: rect, cornerRadius: barWidth * 0.5)
+
+                // Fold top-25% fade directly into bar alpha to avoid a 60fps offscreen .mask() texture pass
+                let topFade: Double = y < fadeBandY
+                    ? max(0.18, min(1.0, Double(y / max(1, fadeBandY)) * 0.75 + 0.25))
+                    : 1.0
+                let alpha = min(1.0, (0.24 + Double(raw) * 0.62) * opacityLevel * topFade)
+
+                var barCtx = context
+                barCtx.opacity = alpha
+                barCtx.fill(path, with: shading)
+            }
         }
         .allowsHitTesting(false)
     }

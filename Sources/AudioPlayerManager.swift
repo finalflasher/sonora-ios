@@ -11,7 +11,13 @@ final class AudioPlayerManager: ObservableObject {
     @Published var currentTrack: Track?
     @Published var queue: [Track] = []
     @Published var currentIndex: Int = 0
-    @Published var isPlaying: Bool = false
+    @Published var isPlaying: Bool = false {
+        didSet {
+            if isPlaying != oldValue {
+                visualizer.setPlaybackActive(isPlaying)
+            }
+        }
+    }
     @Published var isLoadingStream: Bool = false
     @Published var currentTime: TimeInterval = 0
     @Published var duration: TimeInterval = 0
@@ -42,6 +48,14 @@ final class AudioPlayerManager: ObservableObject {
     var bassLevel: CGFloat = 0
     var spectrumBars: [CGFloat] = Array(repeating: 0.06, count: 36)
     private var engineFFT: RealTimeFFTProcessor?
+    private var isVisualizerVisible: Bool = false
+    private var isDismissDragging: Bool = false
+    private var isAppInForeground: Bool = true
+    private var tapRemovalTask: Task<Void, Never>?
+
+    private var isVisualizerEffectivelyActive: Bool {
+        isVisualizerVisible && !isDismissDragging && isAppInForeground
+    }
     @Published var dominantColors: [Color] = ArtworkColorExtractor.defaultTheme.palette
     @Published var accentColor: Color = ArtworkColorExtractor.defaultTheme.accent
     @Published var secondaryAccentColor: Color = ArtworkColorExtractor.defaultTheme.secondaryAccent
@@ -112,6 +126,7 @@ final class AudioPlayerManager: ObservableObject {
     nonisolated(unsafe) private var routeChangeObserver: NSObjectProtocol?
     nonisolated(unsafe) private var engineConfigObserver: NSObjectProtocol?
     nonisolated(unsafe) private var appBackgroundObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var appForegroundObserver: NSObjectProtocol?
     nonisolated(unsafe) private var appTerminateObserver: NSObjectProtocol?
     private var didAttemptPlaybackRestore: Bool = false
     private var isRestoringPlaybackState: Bool = false
@@ -139,6 +154,45 @@ final class AudioPlayerManager: ObservableObject {
         c.countLimit = 40
         c.totalCostLimit = 48 * 1024 * 1024
         return c
+    }()
+    /// Strongly retains the active track's 600x600 sRGB artwork so iOS background NSCache eviction
+    /// never blanks Lock Screen or Dynamic Island mid-song.
+    private var currentArtworkTrackID: String?
+    private var currentArtworkImage: UIImage?
+    private var artworkLoadTask: Task<Void, Never>?
+    private var artworkGeneration: Int = 0
+
+    /// Standard 600x600 Sonora placeholder used only while genuinely loading or when a track has no artwork URL.
+    private static let placeholderArtworkImage: UIImage = {
+        let size = CGSize(width: 600, height: 600)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let colors = [
+                UIColor(red: 0.16, green: 0.15, blue: 0.20, alpha: 1.0).cgColor,
+                UIColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1.0).cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+                ctx.cgContext.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: 0, y: 0),
+                    end: CGPoint(x: size.width, y: size.height),
+                    options: []
+                )
+            }
+            let cfg = UIImage.SymbolConfiguration(pointSize: 180, weight: .medium)
+            if let sym = UIImage(systemName: "music.note", withConfiguration: cfg)?
+                .withTintColor(UIColor.white.withAlphaComponent(0.32), renderingMode: .alwaysOriginal) {
+                let s = sym.size
+                sym.draw(in: CGRect(
+                    x: (size.width - s.width) * 0.5,
+                    y: (size.height - s.height) * 0.5,
+                    width: s.width,
+                    height: s.height
+                ))
+            }
+        }
     }()
 
     init() {
@@ -448,7 +502,21 @@ final class AudioPlayerManager: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.savePlaybackState(immediate: true, syncDisk: true)
+                guard let self else { return }
+                self.isAppInForeground = false
+                self.syncVisualizerLifecycle(immediateTapRemoval: true)
+                self.savePlaybackState(immediate: true, syncDisk: true)
+            }
+        }
+        appForegroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isAppInForeground = true
+                self.syncVisualizerLifecycle(immediateTapRemoval: false)
             }
         }
         appTerminateObserver = NotificationCenter.default.addObserver(
@@ -462,19 +530,65 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private func reinstallEngineVisualizerTap() {
+    func setVisualizerVisible(_ visible: Bool) {
+        guard isVisualizerVisible != visible else { return }
+        isVisualizerVisible = visible
+        syncVisualizerLifecycle(immediateTapRemoval: false)
+    }
+
+    func setDismissDragging(_ dragging: Bool) {
+        guard isDismissDragging != dragging else { return }
+        isDismissDragging = dragging
+        visualizer.setInteractionPaused(dragging)
+        if !dragging && isVisualizerEffectivelyActive && isUsingEngine && !tapInstalled {
+            reinstallEngineVisualizerTap()
+        }
+    }
+
+    private func syncVisualizerLifecycle(immediateTapRemoval: Bool) {
+        let visibleNow = isVisualizerVisible && isAppInForeground
+        visualizer.setVisibleActive(visibleNow)
+
+        if visibleNow {
+            tapRemovalTask?.cancel()
+            tapRemovalTask = nil
+            if isUsingEngine && !tapInstalled {
+                reinstallEngineVisualizerTap()
+            }
+        } else {
+            if immediateTapRemoval {
+                removeEngineVisualizerTap()
+            } else if tapInstalled {
+                // fftGate.isActive is already false (zero audio-thread/FFT work at t=0ms);
+                // defer AVAudioNode.removeTap past the dismiss/mode animation so it never hitches.
+                tapRemovalTask?.cancel()
+                tapRemovalTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    if !(self.isVisualizerVisible && self.isAppInForeground) {
+                        self.removeEngineVisualizerTap()
+                    }
+                }
+            }
+        }
+    }
+
+    private func removeEngineVisualizerTap() {
+        tapRemovalTask?.cancel()
+        tapRemovalTask = nil
         if tapInstalled {
             engine.mainMixerNode.removeTap(onBus: 0)
             tapInstalled = false
         }
+        engineFFT = nil
+    }
+
+    private func reinstallEngineVisualizerTap() {
+        removeEngineVisualizerTap()
+        guard isVisualizerVisible && isAppInForeground else { return }
         let mixerFormat = engine.mainMixerNode.outputFormat(forBus: 0)
         guard mixerFormat.sampleRate > 0 && mixerFormat.channelCount > 0 else { return }
-        let fft = RealTimeFFTProcessor { [weak self] frames in
-            Task { @MainActor [weak self] in
-                guard let self, self.isPlaying else { return }
-                self.visualizer.enqueueFrames(frames, realFFT: true)
-            }
-        }
+        let fft = RealTimeFFTProcessor(gate: visualizer.fftGate, frameRing: visualizer.frameRing)
         self.engineFFT = fft
         let sr = mixerFormat.sampleRate
         engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: mixerFormat) { [weak self] buffer, _ in
@@ -1110,6 +1224,7 @@ final class AudioPlayerManager: ObservableObject {
         skippedSegmentIDs = []
         autoCrossfadeTriggeredTrackID = nil
         library?.recordPlayed(track)
+        loadLockScreenArtworkAndPalette(for: track)
         updateNowPlayingInfo()
         AppLogger.shared.log(.info, "Playing '\(track.title)' by \(track.artist) [\(track.id)]")
 
@@ -1152,7 +1267,6 @@ final class AudioPlayerManager: ObservableObject {
         }
 
         pendingRestoreTrackID = nil
-        loadLockScreenArtworkAndPalette(for: track)
         savePlaybackState(immediate: true)
     }
 
@@ -1953,7 +2067,7 @@ final class AudioPlayerManager: ObservableObject {
         guard let chData = buffer.floatChannelData?[0] else { return }
         let frameCount = Int(buffer.frameLength)
         guard frameCount > 0 else { return }
-        fft.processSamples(chData, count: frameCount, sampleRate: sampleRate)
+        fft.enqueueSamples(chData, count: frameCount, sampleRate: sampleRate)
     }
 
     private func decayMeters() {
@@ -2072,12 +2186,7 @@ final class AudioPlayerManager: ObservableObject {
     ) {
         isUsingEngine = false
         avPlayer.volume = initialVolume
-        AVPlayerSpectrumTap.attach(to: item) { [weak self] frames in
-            Task { @MainActor [weak self] in
-                guard let self, self.isPlaying else { return }
-                self.visualizer.enqueueFrames(frames, realFFT: true)
-            }
-        }
+        AVPlayerSpectrumTap.attach(to: item, gate: visualizer.fftGate, frameRing: visualizer.frameRing)
 
         self.pendingAVPlayerSeek = startTime > 0.25 ? startTime : nil
         if let logObs = accessLogObserver {
@@ -2172,8 +2281,8 @@ final class AudioPlayerManager: ObservableObject {
                 if self.crossfadeTask == nil && avPlayer.volume < 0.98 {
                     avPlayer.volume = 1.0
                 }
-                // Only if HLS stream doesn't expose an AVAssetTrack for real FFT tap, gently animate isolated visualizer
-                if playingNow && !self.visualizer.isRealFFTActive {
+                // Only if HLS stream doesn't expose an AVAssetTrack for real FFT tap AND visualizer is visibly active
+                if playingNow && self.isVisualizerEffectivelyActive && !self.visualizer.isRealFFTActive {
                     let count = self.visualizer.bars.count
                     var subtle = [CGFloat](repeating: 0.08, count: count)
                     for i in 0..<count {
@@ -2181,7 +2290,7 @@ final class AudioPlayerManager: ObservableObject {
                         let v = 0.28 + sin(sec * 4.5 + f * 0.35) * 0.16 + cos(sec * 7.2 - f * 0.55) * 0.12
                         subtle[i] = CGFloat(min(0.75, max(0.08, v)))
                     }
-                    self.visualizer.update(bars: subtle, realFFT: false)
+                    self.visualizer.updateSynthetic(bars: subtle)
                 }
 
                 // True overlapping auto-crossfade near natural end of AVPlayer track
@@ -2329,94 +2438,198 @@ final class AudioPlayerManager: ObservableObject {
         decayMeters()
     }
 
-    // MARK: - Artwork Cache + Dynamic Vibrant Theme + Guaranteed Lock Screen Artwork
+    // MARK: - Artwork Cache + Dynamic Vibrant Theme + Guaranteed Lock Screen & Dynamic Island Artwork
+    private static func renderNowPlayingSquareArtwork(from img: UIImage, stripYTLetterbox: Bool = false) -> UIImage {
+        let targetSize = CGSize(width: 600, height: 600)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        // YouTube 4:3 hqdefault/sddefault thumbnails carry black bars top/bottom for 16:9 videos;
+        // slightly zooming the center square eliminates black bars on Dynamic Island & Lock Screen.
+        let srcW = max(1, img.size.width)
+        let srcH = max(1, img.size.height)
+        let ratio = srcW / srcH
+        let zoom: CGFloat = (stripYTLetterbox && ratio > 1.25 && ratio < 1.42) ? 1.34 : 1.0
+        return renderer.image { _ in
+            let aspect = max(targetSize.width / srcW, targetSize.height / srcH) * zoom
+            let drawW = srcW * aspect
+            let drawH = srcH * aspect
+            let drawRect = CGRect(
+                x: (targetSize.width - drawW) * 0.5,
+                y: (targetSize.height - drawH) * 0.5,
+                width: drawW,
+                height: drawH
+            )
+            img.draw(in: drawRect)
+        }
+    }
+
+    private func applyResolvedArtwork(_ img: UIImage, for track: Track) {
+        let cost = SonoraImageCache.byteCost(img)
+        artworkImageCache.setObject(img, forKey: track.id as NSString, cost: cost)
+        currentArtworkTrackID = track.id
+        currentArtworkImage = img
+        let theme = ArtworkColorExtractor.extractMonotoneTheme(from: img, cacheKey: track.id)
+        withAnimation(.easeInOut(duration: 0.45)) {
+            self.dominantColors = theme.palette
+            self.accentColor = theme.accent
+            self.secondaryAccentColor = theme.secondaryAccent
+            self.deepTintColor = theme.deepTint
+        }
+        updateNowPlayingInfo()
+        syncLiveActivity(force: true)
+    }
+
     private func loadLockScreenArtworkAndPalette(for track: Track) {
-        if let cached = artworkImageCache.object(forKey: track.id as NSString) {
-            let theme = ArtworkColorExtractor.extractMonotoneTheme(from: cached, cacheKey: track.id)
-            withAnimation(.easeInOut(duration: 0.45)) {
-                self.dominantColors = theme.palette
-                self.accentColor = theme.accent
-                self.secondaryAccentColor = theme.secondaryAccent
-                self.deepTintColor = theme.deepTint
-            }
-            updateNowPlayingInfo()
+        artworkLoadTask?.cancel()
+        artworkLoadTask = nil
+        artworkGeneration &+= 1
+        let expectedGen = artworkGeneration
+
+        // 1. Instant hit on strongly-held active-track artwork
+        if currentArtworkTrackID == track.id, let activeImg = currentArtworkImage {
+            applyResolvedArtwork(activeImg, for: track)
             return
         }
 
-        var candidateURLs: [URL] = []
-        if let hi = track.highResArtworkURL { candidateURLs.append(hi) }
-        if !track.artworkURL.isEmpty, let raw = URL(string: track.artworkURL), !candidateURLs.contains(raw) {
-            candidateURLs.append(raw)
+        // Clear stale artwork from any previous track immediately so it never lingers on Lock Screen / Dynamic Island
+        if currentArtworkTrackID != track.id {
+            currentArtworkTrackID = nil
+            currentArtworkImage = nil
         }
-        if let ytFallback = URL(string: "https://i.ytimg.com/vi/\(track.id)/hqdefault.jpg"), !candidateURLs.contains(ytFallback) {
-            candidateURLs.append(ytFallback)
+
+        // 2. Instant hit on local NowPlaying NSCache
+        if let cached = artworkImageCache.object(forKey: track.id as NSString) {
+            applyResolvedArtwork(cached, for: track)
+            return
+        }
+
+        // 3. Instant reuse of SonoraImageCache.shared (already populated by in-app Search/Home/MiniPlayer/NowPlaying)
+        let cacheLookupKeys: [String] = [track.highResArtworkURL?.absoluteString, track.artworkURL]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        for key in cacheLookupKeys {
+            if let sharedImg = SonoraImageCache.shared.image(for: key, maxPixelSize: 1200)
+                ?? SonoraImageCache.shared.image(for: key, maxPixelSize: 420) {
+                let isYT = key.contains("i.ytimg.com")
+                let rendered = Self.renderNowPlayingSquareArtwork(from: sharedImg, stripYTLetterbox: isYT)
+                applyResolvedArtwork(rendered, for: track)
+                return
+            }
+        }
+
+        // 4. Ordered candidate fallback chain (handles upgraded URLs, raw YT Music URLs, and non-HD YouTube fallbacks)
+        var candidateURLs: [URL] = []
+        func appendUnique(_ u: URL?) {
+            guard let u, !candidateURLs.contains(u) else { return }
+            candidateURLs.append(u)
+        }
+        appendUnique(track.highResArtworkURL)
+        if !track.artworkURL.isEmpty { appendUnique(URL(string: track.artworkURL)) }
+        if track.id.count == 11 {
+            appendUnique(URL(string: "https://i.ytimg.com/vi/\(track.id)/sddefault.jpg"))
+            appendUnique(URL(string: "https://i.ytimg.com/vi/\(track.id)/hqdefault.jpg"))
+            appendUnique(URL(string: "https://i.ytimg.com/vi/\(track.id)/mqdefault.jpg"))
+            appendUnique(URL(string: "https://i.ytimg.com/vi/\(track.id)/0.jpg"))
         }
         guard !candidateURLs.isEmpty else { return }
 
-        Task.detached(priority: .userInitiated) {
+        artworkLoadTask = Task.detached(priority: .userInitiated) { [weak self] in
             var loadedImage: UIImage? = nil
+            var matchedKey: String? = nil
+
             for u in candidateURLs {
+                if Task.isCancelled { return }
                 var req = URLRequest(url: u)
                 req.timeoutInterval = 10
                 req.cachePolicy = .returnCacheDataElseLoad
-                if let (data, resp) = try? await SonoraImageCache.session.data(for: req),
-                   (resp as? HTTPURLResponse)?.statusCode ?? 200 < 400,
-                   let img = SonoraImageCache.downsample(data: data, maxPixelSize: 640), img.size.width > 16 {
-                    // Render to crisp 600x600 sRGB bitmap so iOS Lock Screen MediaRemote NEVER shows a grey box
-                    let targetSize = CGSize(width: 600, height: 600)
-                    let format = UIGraphicsImageRendererFormat()
-                    format.scale = 1.0
-                    format.opaque = true
-                    let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
-                    let rendered = renderer.image { _ in
-                        let aspect = max(targetSize.width / img.size.width, targetSize.height / img.size.height)
-                        let drawW = img.size.width * aspect
-                        let drawH = img.size.height * aspect
-                        let drawRect = CGRect(
-                            x: (targetSize.width - drawW) * 0.5,
-                            y: (targetSize.height - drawH) * 0.5,
-                            width: drawW,
-                            height: drawH
-                        )
-                        img.draw(in: drawRect)
-                    }
-                    loadedImage = rendered
-                    break
+                guard let (data, resp) = try? await SonoraImageCache.session.data(for: req),
+                      let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                      let img = SonoraImageCache.downsample(data: data, maxPixelSize: 640),
+                      img.size.width > 16, img.size.height > 16 else {
+                    continue
                 }
+                // Reject YouTube's notorious 120x90 grey placeholder returned on missing maxresdefault.jpg
+                let isYT = u.host?.contains("ytimg.com") == true
+                if isYT && img.size.width <= 120 && img.size.height <= 90 {
+                    continue
+                }
+                loadedImage = Self.renderNowPlayingSquareArtwork(from: img, stripYTLetterbox: isYT)
+                matchedKey = u.absoluteString
+                break
             }
 
-            if let img = loadedImage {
-                let theme = ArtworkColorExtractor.extractMonotoneTheme(from: img, cacheKey: track.id)
-                let cost = SonoraImageCache.byteCost(img)
-                await MainActor.run {
-                    self.artworkImageCache.setObject(img, forKey: track.id as NSString, cost: cost)
-                    if self.currentTrack?.id == track.id {
-                        withAnimation(.easeInOut(duration: 0.45)) {
-                            self.dominantColors = theme.palette
-                            self.accentColor = theme.accent
-                            self.secondaryAccentColor = theme.secondaryAccent
-                            self.deepTintColor = theme.deepTint
-                        }
-                        self.updateNowPlayingInfo()
-                    }
+            if Task.isCancelled { return }
+            guard let img = loadedImage else { return }
+            if let key = matchedKey {
+                SonoraImageCache.shared.set(img, for: key, maxPixelSize: 640)
+            }
+            let theme = ArtworkColorExtractor.extractMonotoneTheme(from: img, cacheKey: track.id)
+            let cost = SonoraImageCache.byteCost(img)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.artworkImageCache.setObject(img, forKey: track.id as NSString, cost: cost)
+                guard self.artworkGeneration == expectedGen, self.currentTrack?.id == track.id else { return }
+                self.currentArtworkTrackID = track.id
+                self.currentArtworkImage = img
+                self.artworkLoadTask = nil
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    self.dominantColors = theme.palette
+                    self.accentColor = theme.accent
+                    self.secondaryAccentColor = theme.secondaryAccent
+                    self.deepTintColor = theme.deepTint
                 }
+                self.updateNowPlayingInfo()
+                self.syncLiveActivity(force: true)
             }
         }
     }
 
+    private func resolvedNowPlayingArtwork(for track: Track) -> UIImage {
+        if currentArtworkTrackID == track.id, let active = currentArtworkImage {
+            return active
+        }
+        if let cached = artworkImageCache.object(forKey: track.id as NSString) {
+            currentArtworkTrackID = track.id
+            currentArtworkImage = cached
+            return cached
+        }
+        let cacheKeys = [track.highResArtworkURL?.absoluteString, track.artworkURL]
+            .compactMap { $0 }.filter { !$0.isEmpty }
+        for key in cacheKeys {
+            if let sharedImg = SonoraImageCache.shared.image(for: key, maxPixelSize: 1200)
+                ?? SonoraImageCache.shared.image(for: key, maxPixelSize: 420) {
+                let rendered = Self.renderNowPlayingSquareArtwork(from: sharedImg, stripYTLetterbox: key.contains("i.ytimg.com"))
+                artworkImageCache.setObject(rendered, forKey: track.id as NSString, cost: SonoraImageCache.byteCost(rendered))
+                currentArtworkTrackID = track.id
+                currentArtworkImage = rendered
+                return rendered
+            }
+        }
+        // Self-heal asynchronously if no load is currently in flight (never recurses into updateNowPlayingInfo synchronously)
+        if artworkLoadTask == nil {
+            loadLockScreenArtworkAndPalette(for: track)
+        }
+        return Self.placeholderArtworkImage
+    }
+
+    private func makeMediaItemArtwork(from img: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: CGSize(width: 600, height: 600)) { _ in img }
+    }
+
     private func updateNowPlayingInfo() {
         guard let track = currentTrack else { return }
-        var info: [String: Any] = [
+        let artworkImg = resolvedNowPlayingArtwork(for: track)
+        let info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyAlbumTitle: track.album.isEmpty ? "Sonora" : track.album,
             MPMediaItemPropertyPlaybackDuration: duration > 0 ? duration : track.durationSeconds,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPMediaItemPropertyArtwork: makeMediaItemArtwork(from: artworkImg)
         ]
-        if let img = artworkImageCache.object(forKey: track.id as NSString) {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
-        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
@@ -2425,9 +2638,9 @@ final class AudioPlayerManager: ObservableObject {
             updateNowPlayingInfo()
             return
         }
-        if info[MPMediaItemPropertyArtwork] == nil, let track = currentTrack,
-           let img = artworkImageCache.object(forKey: track.id as NSString) {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        if info[MPMediaItemPropertyArtwork] == nil, let track = currentTrack {
+            let artworkImg = resolvedNowPlayingArtwork(for: track)
+            info[MPMediaItemPropertyArtwork] = makeMediaItemArtwork(from: artworkImg)
         }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0

@@ -1,5 +1,199 @@
 import Foundation
 import SwiftUI
+import os
+
+/// Per-track observable progress token so a download tick ONLY invalidates
+/// the affected track's row/pill leaf views — never LibraryStore, Home, Library, Search, or NowPlayingView.
+@MainActor
+final class TrackDownloadProgress: ObservableObject {
+    @Published private(set) var progress: LibraryStore.DownloadProgress
+
+    init(initial: LibraryStore.DownloadProgress = .init(downloadedBytes: 0, totalBytes: 0)) {
+        self.progress = initial
+    }
+
+    func update(_ next: LibraryStore.DownloadProgress) {
+        guard progress != next else { return }
+        progress = next
+    }
+}
+
+/// Thread-safe gate + pending snapshot buffer for coalesced UI publishing.
+/// Pauses MainActor progress dispatches while app is backgrounded or during swipe-down drag,
+/// while letting the underlying URLSession downloads run uninterrupted at full speed.
+final class DownloadUIPublishGate: Sendable {
+    private struct State {
+        var isAppActive: Bool = true
+        var isInteractionPaused: Bool = false
+        var pending: [String: LibraryStore.DownloadProgress] = [:]
+    }
+
+    private let lock = OSAllocatedUnfairLock(initialState: State())
+
+    var shouldDispatchUI: Bool {
+        lock.withLock { $0.isAppActive && !$0.isInteractionPaused }
+    }
+
+    func recordOrCheckDispatch(trackID: String, progress: LibraryStore.DownloadProgress) -> Bool {
+        lock.withLock { state in
+            if state.isAppActive && !state.isInteractionPaused {
+                state.pending.removeValue(forKey: trackID)
+                return true
+            }
+            state.pending[trackID] = progress
+            return false
+        }
+    }
+
+    func clearPending(for trackID: String) {
+        lock.withLock { _ = $0.pending.removeValue(forKey: trackID) }
+    }
+
+    func setAppActive(_ active: Bool) -> [String: LibraryStore.DownloadProgress] {
+        lock.withLock { state in
+            state.isAppActive = active
+            guard state.isAppActive && !state.isInteractionPaused else { return [:] }
+            let flushed = state.pending
+            state.pending.removeAll(keepingCapacity: true)
+            return flushed
+        }
+    }
+
+    func setInteractionPaused(_ paused: Bool) -> [String: LibraryStore.DownloadProgress] {
+        lock.withLock { state in
+            state.isInteractionPaused = paused
+            guard state.isAppActive && !state.isInteractionPaused else { return [:] }
+            let flushed = state.pending
+            state.pending.removeAll(keepingCapacity: true)
+            return flushed
+        }
+    }
+}
+
+/// Per-download thread-safe coalescer: caps UI publishing to <= 8.3 Hz (120ms) and only
+/// emits when displayed percentage, 0.1 MB label, or total-size discovery actually changes.
+final class DownloadProgressCoalescer: Sendable {
+    private struct State {
+        var lastEmitTime: CFAbsoluteTime = 0
+        var lastPercent: Int = -1
+        var lastTenthMB: Int64 = -1
+        var lastTotal: Int64 = 0
+        var lastBytes: Int64 = 0
+    }
+
+    private let lock = OSAllocatedUnfairLock(initialState: State())
+    private let minInterval: CFAbsoluteTime = 0.12 // <= 8.3 Hz
+
+    func reset() {
+        lock.withLock { state in
+            state = State()
+        }
+    }
+
+    func filter(downloadedBytes rawDL: Int64, totalBytes rawTotal: Int64) -> LibraryStore.DownloadProgress? {
+        let now = CFAbsoluteTimeGetCurrent()
+        return lock.withLock { state in
+            let dl = max(state.lastBytes, rawDL)
+            let total = max(state.lastTotal, rawTotal)
+            let prog = LibraryStore.DownloadProgress(downloadedBytes: dl, totalBytes: total)
+            let pct = prog.percentInt
+            let tenthMB = dl / 104_858 // 0.1 MB step
+
+            let totalDiscovered = (state.lastTotal == 0 && total > 0)
+            let reachedEnd = (total > 0 && dl >= total && state.lastBytes < total)
+            let displayChanged = (pct != state.lastPercent) || (tenthMB != state.lastTenthMB) || totalDiscovered
+
+            guard displayChanged || reachedEnd else { return nil }
+            if !totalDiscovered && !reachedEnd && (now - state.lastEmitTime) < minInterval {
+                return nil
+            }
+
+            state.lastEmitTime = now
+            state.lastPercent = pct
+            state.lastTenthMB = tenthMB
+            state.lastTotal = total
+            state.lastBytes = dl
+            return prog
+        }
+    }
+}
+
+/// Isolated download progress store: holds per-track progress observables and the single
+/// Library-row summary progress so high-frequency progress updates never invalidate LibraryStore.
+@MainActor
+final class DownloadProgressStore: ObservableObject {
+    @Published private(set) var summaryProgress: LibraryStore.DownloadProgress?
+
+    let uiGate = DownloadUIPublishGate()
+    private var trackers: [String: TrackDownloadProgress] = [:]
+    private var activeOrder: [String] = []
+
+    func tracker(for trackID: String) -> TrackDownloadProgress {
+        if let existing = trackers[trackID] {
+            return existing
+        }
+        let created = TrackDownloadProgress()
+        trackers[trackID] = created
+        return created
+    }
+
+    func begin(trackID: String) {
+        let initial = LibraryStore.DownloadProgress(downloadedBytes: 0, totalBytes: 0)
+        tracker(for: trackID).update(initial)
+        if !activeOrder.contains(trackID) {
+            activeOrder.append(trackID)
+        }
+        if activeOrder.first == trackID {
+            summaryProgress = initial
+        }
+    }
+
+    func apply(trackID: String, progress: LibraryStore.DownloadProgress) {
+        guard activeOrder.contains(trackID) else { return }
+        tracker(for: trackID).update(progress)
+        if activeOrder.first == trackID {
+            if summaryProgress != progress {
+                summaryProgress = progress
+            }
+        }
+    }
+
+    func finish(trackID: String) {
+        uiGate.clearPending(for: trackID)
+        activeOrder.removeAll { $0 == trackID }
+        trackers.removeValue(forKey: trackID)
+        if let nextFirst = activeOrder.first, let nextProg = trackers[nextFirst]?.progress {
+            summaryProgress = nextProg
+        } else {
+            summaryProgress = nil
+        }
+    }
+
+    func setAppActive(_ active: Bool) {
+        let flushed = uiGate.setAppActive(active)
+        for (id, prog) in flushed {
+            apply(trackID: id, progress: prog)
+        }
+    }
+
+    func setInteractionPaused(_ paused: Bool) {
+        let flushed = uiGate.setInteractionPaused(paused)
+        for (id, prog) in flushed {
+            apply(trackID: id, progress: prog)
+        }
+    }
+
+    nonisolated func makeReporter(for trackID: String, coalescer: DownloadProgressCoalescer) -> @Sendable (Int64, Int64) -> Void {
+        let gate = self.uiGate
+        return { [weak self] dl, total in
+            guard let filtered = coalescer.filter(downloadedBytes: dl, totalBytes: total) else { return }
+            guard gate.recordOrCheckDispatch(trackID: trackID, progress: filtered) else { return }
+            Task { @MainActor [weak self] in
+                self?.apply(trackID: trackID, progress: filtered)
+            }
+        }
+    }
+}
 
 @MainActor
 final class LibraryStore: ObservableObject {
@@ -9,7 +203,7 @@ final class LibraryStore: ObservableObject {
     @Published var playlists: [UserPlaylist] = []
     @Published var recentlyPlayed: [Track] = []
     @Published var recentSearches: [String] = []
-    struct DownloadProgress: Equatable {
+    struct DownloadProgress: Equatable, Sendable {
         let downloadedBytes: Int64
         let totalBytes: Int64
 
@@ -35,7 +229,15 @@ final class LibraryStore: ObservableObject {
 
     @Published var downloadedIDs: Set<String> = []
     @Published var downloadingIDs: Set<String> = []
-    @Published var downloadProgress: [String: DownloadProgress] = [:]
+
+    /// Isolated high-frequency download progress store (NOT @Published on LibraryStore).
+    let downloadProgressStore = DownloadProgressStore()
+
+    /// In-memory file-size cache keyed by trackID (avoids synchronous FileManager stat() in SwiftUI row bodies).
+    private var downloadedFileSizes: [String: Int64] = [:]
+    @Published private(set) var cachedAvailableStorageBytes: Int64 = 0
+    @Published private(set) var cachedTotalStorageBytes: Int64 = 0
+    private var lastStorageRefreshTime: CFAbsoluteTime = 0
 
     // Bulk playlist download progress
     @Published var bulkDownloadTotal: Int = 0
@@ -121,22 +323,22 @@ final class LibraryStore: ObservableObject {
         var deviceEQProfiles: [String: DeviceEQProfile]?
     }
 
-    private var stateURL: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("sonora_library.json")
-    }
-
-    private var offlineDir: URL {
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("OfflineCache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
+    private let stateURL: URL
+    private let offlineDir: URL
 
     init() {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
+        self.stateURL = appSupport.appendingPathComponent("sonora_library.json")
+
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("OfflineCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        self.offlineDir = docs
+
         loadState()
         refreshDownloadedIDs()
+        refreshStorageStatsIfNeeded(force: true)
     }
 
     func localAudioURL(for trackID: String) -> URL {
@@ -381,42 +583,54 @@ final class LibraryStore: ObservableObject {
     func downloadTrack(_ track: Track) {
         guard !downloadedIDs.contains(track.id), !downloadingIDs.contains(track.id) else { return }
         downloadingIDs.insert(track.id)
-        downloadProgress[track.id] = DownloadProgress(downloadedBytes: 0, totalBytes: 0)
+        downloadProgressStore.begin(trackID: track.id)
         saveTrackToLibrary(track)
 
-        Task {
-            defer {
-                Task { @MainActor in
-                    self.downloadingIDs.remove(track.id)
-                    self.downloadProgress.removeValue(forKey: track.id)
-                }
-            }
-            let maxQ = preferMaxQuality
-            let dest = localAudioURL(for: track.id)
-            var ok = false
+        let maxQ = preferMaxQuality
+        let dest = localAudioURL(for: track.id)
+        let progressStore = downloadProgressStore
 
-            let reportProgress: @Sendable (Int64, Int64) -> Void = { [weak self] dl, total in
-                Task { @MainActor [weak self] in
-                    self?.downloadProgress[track.id] = DownloadProgress(downloadedBytes: dl, totalBytes: total)
-                }
-            }
+        Task.detached(priority: .utility) { [weak self] in
+            let coalescer = DownloadProgressCoalescer()
+            let reportProgress = progressStore.makeReporter(for: track.id, coalescer: coalescer)
+            var result: (ok: Bool, size: Int64) = (false, 0)
 
             if maxQ, let saavn = await JioSaavnService.shared.resolve320Stream(
                 title: track.title,
                 artist: track.artist,
                 expectedDuration: track.durationSeconds
             ), !saavn.isHLS {
-                ok = await YouTubeMusicService.shared.downloadToDestination(stream: saavn, dest: dest, onProgress: reportProgress)
+                result = await YouTubeMusicService.shared.downloadToDestinationWithSize(
+                    stream: saavn,
+                    dest: dest,
+                    onProgress: reportProgress
+                )
             }
 
             // Automatic fallback to YouTube Music stream if JioSaavn unavailable or download failed
-            if !ok, let yt = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ), !yt.isHLS {
-                ok = await YouTubeMusicService.shared.downloadToDestination(stream: yt, dest: dest, onProgress: reportProgress)
+            if !result.ok {
+                coalescer.reset()
+                if let yt = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ), !yt.isHLS {
+                    result = await YouTubeMusicService.shared.downloadToDestinationWithSize(
+                        stream: yt,
+                        dest: dest,
+                        onProgress: reportProgress
+                    )
+                }
             }
 
-            if ok {
-                await MainActor.run {
+            let finalOK = result.ok
+            let finalSize = result.size
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.downloadingIDs.remove(track.id)
+                self.downloadProgressStore.finish(trackID: track.id)
+                if finalOK {
+                    if finalSize > 0 {
+                        self.downloadedFileSizes[track.id] = finalSize
+                    }
                     self.downloadedIDs.insert(track.id)
+                    self.refreshStorageStatsIfNeeded(force: true)
                 }
             }
         }
@@ -427,68 +641,104 @@ final class LibraryStore: ObservableObject {
         guard !pending.isEmpty else { return }
         bulkDownloadTotal = pending.count
         bulkDownloadCompleted = 0
+
+        var addedAnyTrack = false
         for t in pending {
             downloadingIDs.insert(t.id)
-            downloadProgress[t.id] = DownloadProgress(downloadedBytes: 0, totalBytes: 0)
-            saveTrackToLibrary(t)
+            downloadProgressStore.begin(trackID: t.id)
+            if !savedTracks.contains(where: { $0.id == t.id }) {
+                savedTracks.insert(t, at: 0)
+                addedAnyTrack = true
+            }
+        }
+        if addedAnyTrack {
+            saveState()
         }
 
         let maxQ = preferMaxQuality
-        Task {
+        let offlineRoot = offlineDir
+        let progressStore = downloadProgressStore
+
+        Task.detached(priority: .utility) { [weak self] in
             for track in pending {
-                let dest = localAudioURL(for: track.id)
-                var ok = false
-                let reportProgress: @Sendable (Int64, Int64) -> Void = { [weak self] dl, total in
-                    Task { @MainActor [weak self] in
-                        self?.downloadProgress[track.id] = DownloadProgress(downloadedBytes: dl, totalBytes: total)
-                    }
-                }
+                let dest = offlineRoot.appendingPathComponent("\(track.id).m4a")
+                let coalescer = DownloadProgressCoalescer()
+                let reportProgress = progressStore.makeReporter(for: track.id, coalescer: coalescer)
+                var result: (ok: Bool, size: Int64) = (false, 0)
 
                 if maxQ, let saavn = await JioSaavnService.shared.resolve320Stream(
                     title: track.title,
                     artist: track.artist,
                     expectedDuration: track.durationSeconds
                 ), !saavn.isHLS {
-                    ok = await YouTubeMusicService.shared.downloadToDestination(stream: saavn, dest: dest, onProgress: reportProgress)
+                    result = await YouTubeMusicService.shared.downloadToDestinationWithSize(
+                        stream: saavn,
+                        dest: dest,
+                        onProgress: reportProgress
+                    )
                 }
-                if !ok, let yt = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ), !yt.isHLS {
-                    ok = await YouTubeMusicService.shared.downloadToDestination(stream: yt, dest: dest, onProgress: reportProgress)
+                if !result.ok {
+                    coalescer.reset()
+                    if let yt = await YouTubeMusicService.shared.resolveAudioStream(videoID: track.id, preferMaxQuality: maxQ), !yt.isHLS {
+                        result = await YouTubeMusicService.shared.downloadToDestinationWithSize(
+                            stream: yt,
+                            dest: dest,
+                            onProgress: reportProgress
+                        )
+                    }
                 }
 
-                await MainActor.run {
+                let finalOK = result.ok
+                let finalSize = result.size
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
                     self.downloadingIDs.remove(track.id)
-                    self.downloadProgress.removeValue(forKey: track.id)
-                    if ok { self.downloadedIDs.insert(track.id) }
+                    self.downloadProgressStore.finish(trackID: track.id)
+                    if finalOK {
+                        if finalSize > 0 {
+                            self.downloadedFileSizes[track.id] = finalSize
+                        }
+                        self.downloadedIDs.insert(track.id)
+                    }
                     self.bulkDownloadCompleted += 1
                 }
             }
+            await MainActor.run { [weak self] in
+                self?.refreshStorageStatsIfNeeded(force: true)
+            }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            await MainActor.run {
-                self.bulkDownloadTotal = 0
-                self.bulkDownloadCompleted = 0
+            await MainActor.run { [weak self] in
+                self?.bulkDownloadTotal = 0
+                self?.bulkDownloadCompleted = 0
             }
         }
     }
 
     func removeDownload(_ trackID: String) {
-        try? FileManager.default.removeItem(at: localAudioURL(for: trackID))
+        let targetURL = localAudioURL(for: trackID)
         downloadedIDs.remove(trackID)
+        downloadedFileSizes.removeValue(forKey: trackID)
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: targetURL)
+        }
+        refreshStorageStatsIfNeeded(force: true)
     }
 
     func clearAllDownloads() {
-        for id in downloadedIDs {
-            try? FileManager.default.removeItem(at: localAudioURL(for: id))
-        }
+        let urls = downloadedIDs.map { localAudioURL(for: $0) }
         downloadedIDs.removeAll()
+        downloadedFileSizes.removeAll()
+        Task.detached(priority: .utility) {
+            for url in urls {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        refreshStorageStatsIfNeeded(force: true)
     }
 
     func fileSizeBytes(for trackID: String) -> Int64? {
-        let url = localAudioURL(for: trackID)
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = attrs[.size] as? NSNumber else {
-            return nil
-        }
-        return size.int64Value
+        guard downloadedIDs.contains(trackID) else { return nil }
+        return downloadedFileSizes[trackID]
     }
 
     func formattedFileSize(for trackID: String) -> String? {
@@ -499,7 +749,7 @@ final class LibraryStore: ObservableObject {
     var totalDownloadsBytes: Int64 {
         var total: Int64 = 0
         for id in downloadedIDs {
-            if let b = fileSizeBytes(for: id) {
+            if let b = downloadedFileSizes[id] {
                 total += b
             }
         }
@@ -511,29 +761,47 @@ final class LibraryStore: ObservableObject {
     }
 
     var deviceAvailableStorageBytes: Int64 {
-        let homeURL = URL(fileURLWithPath: NSHomeDirectory())
-        if let vals = try? homeURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]) {
-            if let important = vals.volumeAvailableCapacityForImportantUsage, important > 0 {
-                return important
-            }
-            if let avail = vals.volumeAvailableCapacity, avail > 0 {
-                return Int64(avail)
-            }
-        }
-        return 0
+        cachedAvailableStorageBytes
     }
 
     var deviceTotalStorageBytes: Int64 {
-        let homeURL = URL(fileURLWithPath: NSHomeDirectory())
-        if let vals = try? homeURL.resourceValues(forKeys: [.volumeTotalCapacityKey]),
-           let total = vals.volumeTotalCapacity, total > 0 {
-            return Int64(total)
-        }
-        return 0
+        cachedTotalStorageBytes
     }
 
     var formattedAvailableStorage: String {
-        Self.formatBytes(deviceAvailableStorageBytes)
+        Self.formatBytes(cachedAvailableStorageBytes)
+    }
+
+    func refreshStorageStatsIfNeeded(force: Bool = false) {
+        let now = CFAbsoluteTimeGetCurrent()
+        if !force && (now - lastStorageRefreshTime) < 15.0 && cachedTotalStorageBytes > 0 {
+            return
+        }
+        lastStorageRefreshTime = now
+        Task.detached(priority: .utility) { [weak self] in
+            let homeURL = URL(fileURLWithPath: NSHomeDirectory())
+            var avail: Int64 = 0
+            var total: Int64 = 0
+            if let vals = try? homeURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey, .volumeTotalCapacityKey]) {
+                if let important = vals.volumeAvailableCapacityForImportantUsage, important > 0 {
+                    avail = important
+                } else if let a = vals.volumeAvailableCapacity, a > 0 {
+                    avail = Int64(a)
+                }
+                if let t = vals.volumeTotalCapacity, t > 0 {
+                    total = Int64(t)
+                }
+            }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if self.cachedAvailableStorageBytes != avail {
+                    self.cachedAvailableStorageBytes = avail
+                }
+                if self.cachedTotalStorageBytes != total {
+                    self.cachedTotalStorageBytes = total
+                }
+            }
+        }
     }
 
     /// Average downloaded track size (falls back to ~8.5 MB for a 3.5-min 320 kbps AAC track)
@@ -551,16 +819,46 @@ final class LibraryStore: ObservableObject {
         return Int(free / averageSongBytes)
     }
 
+    private static let mbFormatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.allowedUnits = [.useMB, .useKB]
+        f.countStyle = .file
+        return f
+    }()
+
+    private static let gbFormatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.allowedUnits = [.useGB]
+        f.countStyle = .file
+        return f
+    }()
+
     static func formatBytes(_ bytes: Int64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.allowedUnits = bytes >= 1_000_000_000 ? [.useGB] : [.useMB, .useKB]
-        formatter.countStyle = .file
+        let formatter = bytes >= 1_000_000_000 ? gbFormatter : mbFormatter
         return formatter.string(fromByteCount: bytes)
     }
 
     private func refreshDownloadedIDs() {
-        let files = (try? FileManager.default.contentsOfDirectory(atPath: offlineDir.path)) ?? []
-        downloadedIDs = Set(files.filter { $0.hasSuffix(".m4a") }.map { $0.replacingOccurrences(of: ".m4a", with: "") })
+        let dir = offlineDir
+        Task.detached(priority: .utility) { [weak self] in
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+            var ids = Set<String>()
+            var sizes: [String: Int64] = [:]
+            for name in files where name.hasSuffix(".m4a") {
+                let id = String(name.dropLast(4))
+                ids.insert(id)
+                let path = dir.appendingPathComponent(name).path
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+                   let size = attrs[.size] as? NSNumber {
+                    sizes[id] = size.int64Value
+                }
+            }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.downloadedFileSizes = sizes
+                self.downloadedIDs = ids
+            }
+        }
     }
 
     private var saveTask: Task<Void, Never>?

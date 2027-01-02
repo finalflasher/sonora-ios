@@ -4,9 +4,29 @@ import AVKit
 import AVFoundation
 import MediaPlayer
 
+/// Non-observable reference coordinator between the thin drag wrapper (NowPlayingView)
+/// and the heavy equatable player body (NowPlayingContentView) so per-frame `dismissDragY`
+/// updates never re-evaluate backdrop, artwork, lyrics, dock, or sheets.
+@MainActor
+private final class NowPlayingDragGate {
+    var isDraggingSlider: Bool = false
+    var showVisualizerSheet: Bool = false
+    var isLyricsMode: Bool = false
+    var lyricsAtTop: Bool = true
+    var isDismissDragging: Bool = false
+    var onPerformDismiss: (() -> Void)?
+    var onGrabberDragChanged: ((DragGesture.Value) -> Void)?
+    var onGrabberDragEnded: ((DragGesture.Value) -> Void)?
+    var onSwipeUpQueue: (() -> Void)?
+    var onDragActiveChanged: ((Bool) -> Void)?
+
+    func reset() {
+        isDismissDragging = false
+        lyricsAtTop = true
+    }
+}
+
 struct NowPlayingView: View {
-    @EnvironmentObject var player: AudioPlayerManager
-    @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var onDismiss: (() -> Void)? = nil
@@ -16,7 +36,117 @@ struct NowPlayingView: View {
         case lyrics
     }
 
-    @State private var mode: BottomMode = .artwork
+    @State private var dismissDragY: CGFloat = 0
+    @State private var isDismissDragging: Bool = false
+    @State private var dragGate = NowPlayingDragGate()
+
+    private func performDismiss() {
+        if isDismissDragging {
+            isDismissDragging = false
+            dragGate.isDismissDragging = false
+            dragGate.onDragActiveChanged?(false)
+        }
+        if let onDismiss {
+            onDismiss()
+        } else {
+            dismiss()
+        }
+    }
+
+    private func handleDragChanged(_ val: DragGesture.Value, requireLyricsAtTop: Bool) {
+        guard !dragGate.isDraggingSlider, !dragGate.showVisualizerSheet else { return }
+        let dy = val.translation.height
+        let dx = val.translation.width
+        if !isDismissDragging {
+            guard dy > 0 && abs(dy) > abs(dx) * 1.15 else { return }
+            if requireLyricsAtTop && dragGate.isLyricsMode && !dragGate.lyricsAtTop { return }
+            isDismissDragging = true
+            dragGate.isDismissDragging = true
+            dragGate.onDragActiveChanged?(true)
+        }
+        dismissDragY = max(0, dy)
+    }
+
+    private func handleDragEnded(_ val: DragGesture.Value, requireLyricsAtTop: Bool) {
+        guard !dragGate.isDraggingSlider else { return }
+        let dy = val.translation.height
+        let dx = val.translation.width
+        let predictedY = val.predictedEndTranslation.height
+
+        if isDismissDragging {
+            isDismissDragging = false
+            dragGate.isDismissDragging = false
+            dragGate.onDragActiveChanged?(false)
+            if dy > 110 || predictedY > 260 {
+                performDismiss()
+            } else {
+                withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
+                    dismissDragY = 0
+                }
+            }
+        } else if !requireLyricsAtTop || !dragGate.isLyricsMode {
+            if dy < -60 && abs(dy) > abs(dx) {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
+                    dismissDragY = 0
+                }
+                dragGate.onSwipeUpQueue?()
+            } else if dismissDragY != 0 {
+                withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
+                    dismissDragY = 0
+                }
+            }
+        }
+    }
+
+    private func pullDownGesture(minimumDistance: CGFloat, requireLyricsAtTop: Bool) -> some Gesture {
+        DragGesture(minimumDistance: minimumDistance, coordinateSpace: .global)
+            .onChanged { handleDragChanged($0, requireLyricsAtTop: requireLyricsAtTop) }
+            .onEnded { handleDragEnded($0, requireLyricsAtTop: requireLyricsAtTop) }
+    }
+
+    var body: some View {
+        let dragCornerRadius: CGFloat = (dismissDragY > 1 && !reduceMotion) ? min(38, dismissDragY * 0.22) : 0
+
+        NowPlayingContentView(dragGate: dragGate)
+            .equatable()
+            .mask {
+                RoundedRectangle(cornerRadius: dragCornerRadius, style: .continuous)
+                    .ignoresSafeArea()
+            }
+            .offset(y: dismissDragY)
+            .simultaneousGesture(pullDownGesture(minimumDistance: 16, requireLyricsAtTop: true))
+            .onAppear {
+                dismissDragY = 0
+                isDismissDragging = false
+                dragGate.reset()
+                dragGate.onPerformDismiss = { performDismiss() }
+                dragGate.onGrabberDragChanged = { handleDragChanged($0, requireLyricsAtTop: false) }
+                dragGate.onGrabberDragEnded = { handleDragEnded($0, requireLyricsAtTop: false) }
+            }
+            .onDisappear {
+                if isDismissDragging {
+                    isDismissDragging = false
+                    dragGate.isDismissDragging = false
+                    dragGate.onDragActiveChanged?(false)
+                }
+            }
+    }
+}
+
+private struct NowPlayingContentView: View, Equatable {
+    let dragGate: NowPlayingDragGate
+
+    static func == (lhs: NowPlayingContentView, rhs: NowPlayingContentView) -> Bool {
+        lhs.dragGate === rhs.dragGate
+    }
+
+    @EnvironmentObject var player: AudioPlayerManager
+    @EnvironmentObject var library: LibraryStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var mode: NowPlayingView.BottomMode = .artwork
     @State private var isDraggingSlider: Bool = false
     @State private var dragTime: TimeInterval = 0
     @State private var showPlaylistPicker: Bool = false
@@ -30,11 +160,15 @@ struct NowPlayingView: View {
     @State private var visualizerSheetHeight: CGFloat = 410
     @State private var showArtistSheet: Bool = false
     @State private var showAlbumSheet: Bool = false
-    @State private var dismissDragY: CGFloat = 0
-    @State private var isDismissDragging: Bool = false
     @State private var lyricsAtTop: Bool = true
 
     private var accent: Color { player.accentColor }
+    private var secondaryAccent: Color { player.secondaryAccentColor }
+    private var track: Track? { player.currentTrack }
+
+    private var shouldRunVisualizer: Bool {
+        mode == .artwork && library.showAudioVisualizer && scenePhase == .active
+    }
 
     private var modeTransition: AnyTransition {
         let outAnim = reduceMotion ? SonoraMotion.reduced : SonoraMotion.modeOut
@@ -45,66 +179,15 @@ struct NowPlayingView: View {
         )
     }
 
-    private func performDismiss() {
-        isDismissDragging = false
-        if let onDismiss {
-            onDismiss()
-        } else {
-            dismiss()
-        }
-    }
-
-    private func pullDownGesture(minimumDistance: CGFloat, requireLyricsAtTop: Bool) -> some Gesture {
+    private func grabberPullDownGesture(minimumDistance: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: minimumDistance, coordinateSpace: .global)
-            .onChanged { val in
-                guard !isDraggingSlider, !showVisualizerSheet else { return }
-                let dy = val.translation.height
-                let dx = val.translation.width
-                if !isDismissDragging {
-                    guard dy > 0 && abs(dy) > abs(dx) * 1.15 else { return }
-                    if requireLyricsAtTop && mode == .lyrics && !lyricsAtTop { return }
-                    isDismissDragging = true
-                }
-                dismissDragY = max(0, dy)
-            }
-            .onEnded { val in
-                guard !isDraggingSlider else { return }
-                let dy = val.translation.height
-                let dx = val.translation.width
-                let predictedY = val.predictedEndTranslation.height
-
-                if isDismissDragging {
-                    isDismissDragging = false
-                    if dy > 110 || predictedY > 260 {
-                        performDismiss()
-                    } else {
-                        withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
-                            dismissDragY = 0
-                        }
-                    }
-                } else if !requireLyricsAtTop || mode == .artwork {
-                    if dy < -60 && abs(dy) > abs(dx) {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
-                            dismissDragY = 0
-                        }
-                        showQueueSheet = true
-                    } else if dismissDragY != 0 {
-                        withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
-                            dismissDragY = 0
-                        }
-                    }
-                }
-            }
+            .onChanged { dragGate.onGrabberDragChanged?($0) }
+            .onEnded { dragGate.onGrabberDragEnded?($0) }
     }
-    private var secondaryAccent: Color { player.secondaryAccentColor }
-    private var track: Track? { player.currentTrack }
 
     var body: some View {
-        let dragCornerRadius: CGFloat = (dismissDragY > 1 && !reduceMotion) ? min(38, dismissDragY * 0.22) : 0
-
         ZStack {
-            // Solid opaque full-bleed base + atmospheric backdrop from Frame 1 (never leaks underlying screen)
+            // Solid opaque full-bleed base + cached GPU atmospheric backdrop from Frame 1
             BreathingMeshBackdrop(
                 artworkURL: track?.highResArtworkURL,
                 colors: player.dominantColors,
@@ -122,8 +205,8 @@ struct NowPlayingView: View {
                             .frame(width: 38, height: 4.5)
                     )
                     .contentShape(Rectangle())
-                    .onTapGesture { performDismiss() }
-                    .gesture(pullDownGesture(minimumDistance: 6, requireLyricsAtTop: false))
+                    .onTapGesture { dragGate.onPerformDismiss?() }
+                    .gesture(grabberPullDownGesture(minimumDistance: 6))
 
                 if let track {
                     // Single ZStack with non-overlapping asymmetric opacity transitions prevents
@@ -141,7 +224,7 @@ struct NowPlayingView: View {
                             VStack(spacing: 0) {
                                 compactHeader(track: track)
                                     .contentShape(Rectangle())
-                                    .gesture(pullDownGesture(minimumDistance: 8, requireLyricsAtTop: false))
+                                    .gesture(grabberPullDownGesture(minimumDistance: 8))
                                 lyricsSection(track: track)
                                     .id("lyrics-\(track.id)")
                             }
@@ -197,27 +280,52 @@ struct NowPlayingView: View {
                 .allowsHitTesting(false)
                 .animation(SonoraMotion.resolve(SonoraMotion.gentle, reduceMotion: reduceMotion), value: showVisualizerSheet)
         }
-        .compositingGroup()
-        .mask {
-            RoundedRectangle(cornerRadius: dragCornerRadius, style: .continuous)
-                .ignoresSafeArea()
-        }
-        .offset(y: dismissDragY)
-        .simultaneousGesture(pullDownGesture(minimumDistance: 16, requireLyricsAtTop: true))
         .onAppear {
-            dismissDragY = 0
-            isDismissDragging = false
             lyricsAtTop = true
+            dragGate.lyricsAtTop = true
+            dragGate.isLyricsMode = (mode == .lyrics)
+            dragGate.isDraggingSlider = isDraggingSlider
+            dragGate.showVisualizerSheet = showVisualizerSheet
+            dragGate.onSwipeUpQueue = { showQueueSheet = true }
+            dragGate.onDragActiveChanged = { [weak player, weak library] active in
+                player?.setDismissDragging(active)
+                library?.downloadProgressStore.setInteractionPaused(active)
+            }
             player.visualizer.sensitivity = library.visualizerSensitivity
             player.visualizer.smoothness = library.visualizerSmoothness
+            player.setVisualizerVisible(shouldRunVisualizer)
+        }
+        .onDisappear {
+            player.setVisualizerVisible(false)
+            player.setDismissDragging(false)
+            library.downloadProgressStore.setInteractionPaused(false)
         }
         .onChange(of: mode) { _, newMode in
+            dragGate.isLyricsMode = (newMode == .lyrics)
             if newMode == .lyrics {
                 lyricsAtTop = true
+                dragGate.lyricsAtTop = true
             }
+            player.setVisualizerVisible(shouldRunVisualizer)
+        }
+        .onChange(of: library.showAudioVisualizer) { _, _ in
+            player.setVisualizerVisible(shouldRunVisualizer)
+        }
+        .onChange(of: scenePhase) { _, _ in
+            player.setVisualizerVisible(shouldRunVisualizer)
+        }
+        .onChange(of: isDraggingSlider) { _, dragging in
+            dragGate.isDraggingSlider = dragging
+        }
+        .onChange(of: showVisualizerSheet) { _, open in
+            dragGate.showVisualizerSheet = open
+        }
+        .onChange(of: lyricsAtTop) { _, atTop in
+            dragGate.lyricsAtTop = atTop
         }
         .onChange(of: player.currentTrack?.id) { _, _ in
             lyricsAtTop = true
+            dragGate.lyricsAtTop = true
         }
         .onChange(of: library.visualizerSensitivity) { _, newVal in
             player.visualizer.sensitivity = newVal
@@ -552,24 +660,12 @@ struct NowPlayingView: View {
                 .accessibilityLabel("More Options")
             }
 
-            // Live Download Progress Pill (% + Downloaded MB / Total MB)
-            if library.downloadingIDs.contains(track.id), let prog = library.downloadProgress[track.id] {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(accent)
-                    Text(prog.totalBytes > 0
-                         ? "Downloading \(prog.percentInt)% • \(prog.formattedMB)"
-                         : (prog.downloadedBytes > 0 ? "Downloading • \(prog.formattedMB)" : "Preparing 320 kbps download..."))
-                        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.92))
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(accent.opacity(0.35), lineWidth: 0.7))
-                .transition(.opacity.combined(with: .move(edge: .top)))
+            // Live Download Progress Pill (% + Downloaded MB / Total MB) — isolated leaf observer
+            if library.downloadingIDs.contains(track.id) {
+                NowPlayingDownloadPillView(
+                    tracker: library.downloadProgressStore.tracker(for: track.id),
+                    accent: accent
+                )
             }
         }
         .padding(.horizontal, 24)
@@ -866,97 +962,19 @@ struct NowPlayingView: View {
                     .tint(.white)
                 Spacer()
             } else if !player.syncedLyrics.isEmpty {
-                let activeIdx = activeLyricIndex
-                ScrollViewReader { proxy in
-                    ScrollView(showsIndicators: false) {
-                        LazyVStack(alignment: .leading, spacing: 22) {
-                            GeometryReader { topGeo in
-                                Color.clear.preference(
-                                    key: LyricsScrollTopOffsetKey.self,
-                                    value: topGeo.frame(in: .named("lyricsScroll")).minY
-                                )
-                            }
-                            .frame(height: 0)
-
-                            ForEach(Array(player.syncedLyrics.enumerated()), id: \.element.id) { idx, line in
-                                let isActive = idx == activeIdx
-                                Text(line.text)
-                                    .font(.system(size: isActive ? 28 : 23, weight: .bold, design: .rounded))
-                                    .foregroundStyle(isActive ? .white : .white.opacity(0.35))
-                                    .scaleEffect(isActive ? 1.03 : 1.0, anchor: .leading)
-                                    .animation(.easeOut(duration: 0.25), value: isActive)
-                                    .id(line.id)
-                                    .onTapGesture {
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        player.seek(to: line.time)
-                                    }
-                            }
-
-                            // Subtle source + live sync nudge bar at bottom of synced lyrics
-                            HStack(spacing: 10) {
-                                if let src = player.lyricsSource {
-                                    Text(src)
-                                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(.white.opacity(0.55))
-                                }
-                                Spacer()
-                                HStack(spacing: 6) {
-                                    Button {
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        player.lyricSyncOffset = max(-3.0, player.lyricSyncOffset - 0.25)
-                                    } label: {
-                                        Text("-0.25s")
-                                            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-                                            .foregroundStyle(.white.opacity(0.85))
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .background(.ultraThinMaterial, in: Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    Button {
-                                        player.lyricSyncOffset = 0
-                                    } label: {
-                                        Text(player.lyricSyncOffset == 0 ? "Sync" : String(format: "%+.2fs", player.lyricSyncOffset))
-                                            .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
-                                            .foregroundStyle(player.lyricSyncOffset == 0 ? .white.opacity(0.65) : accent)
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    Button {
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        player.lyricSyncOffset = min(3.0, player.lyricSyncOffset + 0.25)
-                                    } label: {
-                                        Text("+0.25s")
-                                            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-                                            .foregroundStyle(.white.opacity(0.85))
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .background(.ultraThinMaterial, in: Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.top, 16)
-                        }
-                        .padding(.horizontal, 26)
-                        .padding(.vertical, 36)
-                    }
-                    .coordinateSpace(name: "lyricsScroll")
-                    .onPreferenceChange(LyricsScrollTopOffsetKey.self) { minY in
-                        let atTop = minY >= -8
-                        if lyricsAtTop != atTop {
-                            lyricsAtTop = atTop
-                        }
-                    }
-                    .onChange(of: activeIdx) { _, newIdx in
-                        if let i = newIdx, player.syncedLyrics.indices.contains(i) {
-                            withAnimation(.easeInOut(duration: 0.35)) {
-                                proxy.scrollTo(player.syncedLyrics[i].id, anchor: .center)
-                            }
-                        }
-                    }
-                }
+                SyncedLyricsScrollView(
+                    dragGate: dragGate,
+                    trackID: track.id,
+                    lines: player.syncedLyrics,
+                    activeIdx: (mode == .lyrics && scenePhase == .active) ? activeLyricIndex : nil,
+                    isActiveVisible: mode == .lyrics && scenePhase == .active,
+                    lyricsSource: player.lyricsSource,
+                    lyricSyncOffset: $player.lyricSyncOffset,
+                    accent: accent,
+                    reduceMotion: reduceMotion,
+                    lyricsAtTop: $lyricsAtTop,
+                    onSeek: { t in player.seek(to: t) }
+                )
             } else if let plain = player.plainLyrics, !plain.isEmpty {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -977,6 +995,7 @@ struct NowPlayingView: View {
                 }
                 .coordinateSpace(name: "lyricsScroll")
                 .onPreferenceChange(LyricsScrollTopOffsetKey.self) { minY in
+                    guard !dragGate.isDismissDragging else { return }
                     let atTop = minY >= -8
                     if lyricsAtTop != atTop {
                         lyricsAtTop = atTop
@@ -1774,9 +1793,197 @@ private struct AudioQualityPill: View {
     }
 }
 
+/// Dedicated synced-lyrics scroll container:
+/// - Mounted ONLY while `mode == .lyrics` and `NowPlayingView` is open (zero background resources when closed).
+/// - Hard-gated on `isActiveVisible` (`mode == .lyrics && scenePhase == .active`) so backgrounding performs zero scroll work.
+/// - Performs an instant non-animated `scrollTo` in a disabled-animation `Transaction` on first appearance,
+///   track change, async lyrics arrival, and foreground resume — keeping opacity hidden until positioned so
+///   Line 1 never flashes and there is zero visible catch-up scroll from the top.
+private struct SyncedLyricsScrollView: View {
+    let dragGate: NowPlayingDragGate
+    let trackID: String
+    let lines: [SyncedLyricLine]
+    let activeIdx: Int?
+    let isActiveVisible: Bool
+    let lyricsSource: String?
+    @Binding var lyricSyncOffset: TimeInterval
+    let accent: Color
+    let reduceMotion: Bool
+    @Binding var lyricsAtTop: Bool
+    let onSeek: (TimeInterval) -> Void
+
+    @State private var hasPositionedInitial: Bool = false
+
+    private var initialTargetIndex: Int {
+        if let idx = activeIdx, lines.indices.contains(idx) {
+            return idx
+        }
+        return 0
+    }
+
+    private func scrollInstantly(proxy: ScrollViewProxy, to index: Int) {
+        guard lines.indices.contains(index) else { return }
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            proxy.scrollTo(lines[index].id, anchor: .center)
+        }
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 22) {
+                    GeometryReader { topGeo in
+                        Color.clear.preference(
+                            key: LyricsScrollTopOffsetKey.self,
+                            value: topGeo.frame(in: .named("lyricsScroll")).minY
+                        )
+                    }
+                    .frame(height: 0)
+
+                    ForEach(Array(lines.enumerated()), id: \.element.id) { idx, line in
+                        let isActive = idx == activeIdx
+                        Text(line.text)
+                            .font(.system(size: isActive ? 28 : 23, weight: .bold, design: .rounded))
+                            .foregroundStyle(isActive ? .white : .white.opacity(0.35))
+                            .scaleEffect(isActive && !reduceMotion ? 1.03 : 1.0, anchor: .leading)
+                            .animation(
+                                hasPositionedInitial
+                                    ? SonoraMotion.resolve(.easeOut(duration: 0.25), reduceMotion: reduceMotion)
+                                    : nil,
+                                value: isActive
+                            )
+                            .id(line.id)
+                            .onTapGesture {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                onSeek(line.time)
+                            }
+                    }
+
+                    // Subtle source + live sync nudge bar at bottom of synced lyrics
+                    HStack(spacing: 10) {
+                        if let src = lyricsSource {
+                            Text(src)
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.55))
+                        }
+                        Spacer()
+                        HStack(spacing: 6) {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                lyricSyncOffset = max(-3.0, lyricSyncOffset - 0.25)
+                            } label: {
+                                Text("-0.25s")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                lyricSyncOffset = 0
+                            } label: {
+                                Text(lyricSyncOffset == 0 ? "Sync" : String(format: "%+.2fs", lyricSyncOffset))
+                                    .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(lyricSyncOffset == 0 ? .white.opacity(0.65) : accent)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                lyricSyncOffset = min(3.0, lyricSyncOffset + 0.25)
+                            } label: {
+                                Text("+0.25s")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.top, 16)
+                }
+                .padding(.horizontal, 26)
+                .padding(.vertical, 36)
+            }
+            .coordinateSpace(name: "lyricsScroll")
+            .opacity(hasPositionedInitial ? 1 : 0)
+            .onPreferenceChange(LyricsScrollTopOffsetKey.self) { minY in
+                guard isActiveVisible, !dragGate.isDismissDragging else { return }
+                let atTop = minY >= -8
+                if lyricsAtTop != atTop {
+                    lyricsAtTop = atTop
+                }
+            }
+            .onAppear {
+                if isActiveVisible {
+                    scrollInstantly(proxy: proxy, to: initialTargetIndex)
+                }
+                hasPositionedInitial = true
+            }
+            .onChange(of: trackID) { _, _ in
+                guard isActiveVisible else { return }
+                hasPositionedInitial = false
+                scrollInstantly(proxy: proxy, to: initialTargetIndex)
+                hasPositionedInitial = true
+            }
+            .onChange(of: lines.first?.id) { _, _ in
+                guard isActiveVisible else { return }
+                scrollInstantly(proxy: proxy, to: initialTargetIndex)
+                hasPositionedInitial = true
+            }
+            .onChange(of: isActiveVisible) { _, visible in
+                guard visible else { return }
+                scrollInstantly(proxy: proxy, to: initialTargetIndex)
+                hasPositionedInitial = true
+            }
+            .onChange(of: activeIdx) { _, newIdx in
+                guard isActiveVisible, hasPositionedInitial else { return }
+                if let i = newIdx, lines.indices.contains(i) {
+                    withAnimation(SonoraMotion.resolve(.easeInOut(duration: 0.35), reduceMotion: reduceMotion)) {
+                        proxy.scrollTo(lines[i].id, anchor: .center)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct LyricsScrollTopOffsetKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = nextValue()
+    }
+}
+
+
+/// Isolated leaf view for Now Playing download progress pill — only this view re-renders on progress ticks.
+private struct NowPlayingDownloadPillView: View {
+    @ObservedObject var tracker: TrackDownloadProgress
+    let accent: Color
+
+    var body: some View {
+        let prog = tracker.progress
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(accent)
+            Text(prog.totalBytes > 0
+                 ? "Downloading \(prog.percentInt)% • \(prog.formattedMB)"
+                 : (prog.downloadedBytes > 0 ? "Downloading • \(prog.formattedMB)" : "Preparing 320 kbps download..."))
+                .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.92))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(accent.opacity(0.35), lineWidth: 0.7))
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 }

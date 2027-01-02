@@ -33,6 +33,108 @@ final class YouTubeMusicService {
         return nil
     }
 
+    /// Background-queue streaming delegate for HTTP 200 / first Range chunk downloads.
+    /// Receives native OS network Data buffers off the main thread (eliminating byte-by-byte asyncBytes loops).
+    private final class StreamingChunkDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let handle: FileHandle
+        private let onProgress: (@Sendable (Int64, Int64) -> Void)?
+        private var continuation: CheckedContinuation<(statusCode: Int, bytesWritten: Int64, totalLength: Int64?), Never>?
+        private var statusCode: Int = -1
+        private var bytesWritten: Int64 = 0
+        private var totalLength: Int64?
+        private var finished = false
+        private let lock = NSLock()
+
+        init(handle: FileHandle, onProgress: (@Sendable (Int64, Int64) -> Void)?) {
+            self.handle = handle
+            self.onProgress = onProgress
+        }
+
+        func run(request: URLRequest) async -> (statusCode: Int, bytesWritten: Int64, totalLength: Int64?) {
+            let serialQueue = OperationQueue()
+            serialQueue.name = "com.sonora.download.stream"
+            serialQueue.qualityOfService = .utility
+            serialQueue.maxConcurrentOperationCount = 1
+            let cfg = URLSessionConfiguration.default
+            cfg.timeoutIntervalForRequest = 20
+            cfg.timeoutIntervalForResource = 120
+            let delegateSession = URLSession(configuration: cfg, delegate: self, delegateQueue: serialQueue)
+            let task = delegateSession.dataTask(with: request)
+
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    self.continuation = cont
+                    lock.unlock()
+                    task.resume()
+                }
+            } onCancel: {
+                task.cancel()
+                delegateSession.invalidateAndCancel()
+            }
+        }
+
+        private func finish(session: URLSession, statusCode: Int, bytes: Int64, total: Int64?) {
+            lock.lock()
+            guard !finished else {
+                lock.unlock()
+                return
+            }
+            finished = true
+            let cont = continuation
+            continuation = nil
+            lock.unlock()
+            session.finishTasksAndInvalidate()
+            cont?.resume(returning: (statusCode, bytes, total))
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            guard let http = response as? HTTPURLResponse else {
+                completionHandler(.cancel)
+                finish(session: session, statusCode: -1, bytes: 0, total: nil)
+                return
+            }
+            statusCode = http.statusCode
+            guard (200..<300).contains(http.statusCode) else {
+                completionHandler(.cancel)
+                finish(session: session, statusCode: http.statusCode, bytes: 0, total: nil)
+                return
+            }
+            if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+               let slash = cr.lastIndex(of: "/"),
+               let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)) {
+                totalLength = total
+            } else if http.statusCode == 200, http.expectedContentLength > 0 {
+                totalLength = http.expectedContentLength
+            }
+            if let total = totalLength {
+                onProgress?(0, total)
+            }
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard !data.isEmpty else { return }
+            handle.write(data)
+            bytesWritten += Int64(data.count)
+            onProgress?(bytesWritten, totalLength ?? 0)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if error != nil {
+                finish(session: session, statusCode: -1, bytes: bytesWritten, total: totalLength)
+            } else {
+                onProgress?(bytesWritten, totalLength ?? bytesWritten)
+                finish(session: session, statusCode: statusCode, bytes: bytesWritten, total: totalLength)
+            }
+        }
+    }
+
     // Chunked Range downloader (512 KB chunks) bypasses YouTube googlevideo un-ranged HTTP 403
     private func downloadRangeChunked(stream: ResolvedStream, dest: URL, onProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async -> (ok: Bool, size: Int64, statusCode: Int) {
         let chunkSize: Int64 = 524_288 // 512 KB chunks
@@ -63,51 +165,23 @@ final class YouTubeMusicService {
 
             do {
                 if onProgress != nil && offset == 0 {
-                    // Use streaming bytes on first request so even HTTP 200 (non-Range) servers report smooth % & MB progress!
-                    let (asyncBytes, resp) = try await session.bytes(for: req)
-                    guard let http = resp as? HTTPURLResponse else {
+                    // Stream native OS Data chunks on a background queue so HTTP 200 servers report smooth progress
+                    // without byte-by-byte asyncBytes overhead or main-thread work.
+                    let delegate = StreamingChunkDelegate(handle: handle, onProgress: onProgress)
+                    let streamRes = await delegate.run(request: req)
+                    if Task.isCancelled {
                         try? FileManager.default.removeItem(at: tmpDest)
-                        return (false, 0, -1)
+                        return (false, 0, -999)
                     }
-                    guard (200..<300).contains(http.statusCode) else {
+                    guard (200..<300).contains(streamRes.statusCode) else {
                         try? FileManager.default.removeItem(at: tmpDest)
-                        return (false, 0, http.statusCode)
+                        return (false, 0, streamRes.statusCode)
                     }
-
-                    if let cr = http.value(forHTTPHeaderField: "Content-Range"),
-                       let slash = cr.lastIndex(of: "/"),
-                       let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)) {
-                        totalLength = total
-                    } else if http.statusCode == 200, http.expectedContentLength > 0 {
-                        totalLength = http.expectedContentLength
+                    offset += streamRes.bytesWritten
+                    if let t = streamRes.totalLength {
+                        totalLength = t
                     }
-
-                    var buffer = Data()
-                    buffer.reserveCapacity(65_536)
-                    var lastReported: Int64 = 0
-                    for try await byte in asyncBytes {
-                        if Task.isCancelled {
-                            try? FileManager.default.removeItem(at: tmpDest)
-                            return (false, 0, -999)
-                        }
-                        buffer.append(byte)
-                        if buffer.count >= 65_536 {
-                            handle.write(buffer)
-                            offset += Int64(buffer.count)
-                            buffer.removeAll(keepingCapacity: true)
-                            if offset - lastReported >= 65_536 {
-                                lastReported = offset
-                                onProgress?(offset, totalLength ?? 0)
-                            }
-                        }
-                    }
-                    if !buffer.isEmpty {
-                        handle.write(buffer)
-                        offset += Int64(buffer.count)
-                    }
-                    onProgress?(offset, totalLength ?? offset)
-
-                    if http.statusCode == 200 {
+                    if streamRes.statusCode == 200 {
                         break
                     }
                     if let total = totalLength, offset >= total {
@@ -200,6 +274,15 @@ final class YouTubeMusicService {
     ) async -> Bool {
         let res = await downloadRangeChunked(stream: stream, dest: dest, onProgress: onProgress)
         return res.ok
+    }
+
+    func downloadToDestinationWithSize(
+        stream: ResolvedStream,
+        dest: URL,
+        onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
+    ) async -> (ok: Bool, size: Int64) {
+        let res = await downloadRangeChunked(stream: stream, dest: dest, onProgress: onProgress)
+        return (res.ok, res.size)
     }
 
     func precacheTrack(videoID: String, preferMaxQuality: Bool) async {

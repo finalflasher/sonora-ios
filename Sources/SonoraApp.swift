@@ -18,6 +18,7 @@ struct SonoraApp: App {
                     library.syncYTLikedSongsIfSignedIn()
                 }
                 .onChange(of: scenePhase) { _, phase in
+                    library.downloadProgressStore.setAppActive(phase == .active)
                     if phase == .inactive || phase == .background {
                         player.savePlaybackState(immediate: true)
                     }

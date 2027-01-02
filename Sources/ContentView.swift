@@ -410,13 +410,11 @@ struct TrackRowView: View {
                 }
 
                 HStack(spacing: 4) {
-                    if library.downloadingIDs.contains(track.id), let prog = library.downloadProgress[track.id] {
-                        Text(prog.totalBytes > 0
-                             ? "Downloading \(prog.percentInt)% • \(prog.formattedMB)"
-                             : (prog.downloadedBytes > 0 ? "Downloading • \(prog.formattedMB)" : "Starting download..."))
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(accent)
-                            .lineLimit(1)
+                    if library.downloadingIDs.contains(track.id) {
+                        TrackDownloadSubtitleView(
+                            tracker: library.downloadProgressStore.tracker(for: track.id),
+                            accent: accent
+                        )
                     } else {
                         if showsDownloadButton && library.isDownloaded(track.id) {
                             Image(systemName: "arrow.down.circle.fill")
@@ -461,21 +459,10 @@ struct TrackRowView: View {
                 } label: {
                     Group {
                         if library.downloadingIDs.contains(track.id) {
-                            let prog = library.downloadProgress[track.id]
-                            ZStack {
-                                Circle()
-                                    .stroke(.white.opacity(0.18), lineWidth: 2)
-                                    .frame(width: 26, height: 26)
-                                Circle()
-                                    .trim(from: 0, to: max(0.06, prog?.fraction ?? 0.06))
-                                    .stroke(accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                                    .rotationEffect(.degrees(-90))
-                                    .frame(width: 26, height: 26)
-                                    .animation(.easeOut(duration: 0.15), value: prog?.fraction ?? 0)
-                                Text("\(prog?.percentInt ?? 0)%")
-                                    .font(.system(size: 7.5, weight: .bold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(.white)
-                            }
+                            TrackDownloadRingView(
+                                tracker: library.downloadProgressStore.tracker(for: track.id),
+                                accent: accent
+                            )
                         } else if library.isDownloaded(track.id) {
                             Image(systemName: "arrow.down.circle.fill")
                                 .font(.system(size: 18, weight: .medium))
@@ -768,6 +755,47 @@ struct AddToPlaylistSheet: View {
                     Button("Cancel") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+
+/// Isolated leaf view for per-track download subtitle — only this view re-renders on progress ticks.
+private struct TrackDownloadSubtitleView: View {
+    @ObservedObject var tracker: TrackDownloadProgress
+    let accent: Color
+
+    var body: some View {
+        let prog = tracker.progress
+        Text(prog.totalBytes > 0
+             ? "Downloading \(prog.percentInt)% • \(prog.formattedMB)"
+             : (prog.downloadedBytes > 0 ? "Downloading • \(prog.formattedMB)" : "Starting download..."))
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .foregroundStyle(accent)
+            .lineLimit(1)
+    }
+}
+
+/// Isolated leaf view for per-track circular download progress ring.
+private struct TrackDownloadRingView: View {
+    @ObservedObject var tracker: TrackDownloadProgress
+    let accent: Color
+
+    var body: some View {
+        let prog = tracker.progress
+        ZStack {
+            Circle()
+                .stroke(.white.opacity(0.18), lineWidth: 2)
+                .frame(width: 26, height: 26)
+            Circle()
+                .trim(from: 0, to: max(0.06, prog.fraction))
+                .stroke(accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .frame(width: 26, height: 26)
+                .animation(.easeOut(duration: 0.15), value: prog.fraction)
+            Text("\(prog.percentInt)%")
+                .font(.system(size: 7.5, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.white)
         }
     }
 }
