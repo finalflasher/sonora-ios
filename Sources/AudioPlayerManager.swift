@@ -2439,7 +2439,7 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     // MARK: - Artwork Cache + Dynamic Vibrant Theme + Guaranteed Lock Screen & Dynamic Island Artwork
-    private static func renderNowPlayingSquareArtwork(from img: UIImage, stripYTLetterbox: Bool = false) -> UIImage {
+    private nonisolated static func renderNowPlayingSquareArtwork(from img: UIImage, stripYTLetterbox: Bool = false) -> UIImage {
         let targetSize = CGSize(width: 600, height: 600)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0

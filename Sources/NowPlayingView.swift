@@ -137,7 +137,7 @@ struct NowPlayingView: View {
 private struct NowPlayingContentView: View, Equatable {
     let dragGate: NowPlayingDragGate
 
-    static func == (lhs: NowPlayingContentView, rhs: NowPlayingContentView) -> Bool {
+    nonisolated static func == (lhs: NowPlayingContentView, rhs: NowPlayingContentView) -> Bool {
         lhs.dragGate === rhs.dragGate
     }
 
@@ -287,9 +287,11 @@ private struct NowPlayingContentView: View, Equatable {
             dragGate.isDraggingSlider = isDraggingSlider
             dragGate.showVisualizerSheet = showVisualizerSheet
             dragGate.onSwipeUpQueue = { showQueueSheet = true }
-            dragGate.onDragActiveChanged = { [weak player, weak library] active in
-                player?.setDismissDragging(active)
-                library?.downloadProgressStore.setInteractionPaused(active)
+            let playerRef = player
+            let libraryRef = library
+            dragGate.onDragActiveChanged = { [weak playerRef, weak libraryRef] active in
+                playerRef?.setDismissDragging(active)
+                libraryRef?.downloadProgressStore.setInteractionPaused(active)
             }
             player.visualizer.sensitivity = library.visualizerSensitivity
             player.visualizer.smoothness = library.visualizerSmoothness

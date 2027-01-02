@@ -22,7 +22,7 @@ final class TrackDownloadProgress: ObservableObject {
 /// Pauses MainActor progress dispatches while app is backgrounded or during swipe-down drag,
 /// while letting the underlying URLSession downloads run uninterrupted at full speed.
 final class DownloadUIPublishGate: Sendable {
-    private struct State {
+    private struct State: Sendable {
         var isAppActive: Bool = true
         var isInteractionPaused: Bool = false
         var pending: [String: LibraryStore.DownloadProgress] = [:]
@@ -73,7 +73,7 @@ final class DownloadUIPublishGate: Sendable {
 /// Per-download thread-safe coalescer: caps UI publishing to <= 8.3 Hz (120ms) and only
 /// emits when displayed percentage, 0.1 MB label, or total-size discovery actually changes.
 final class DownloadProgressCoalescer: Sendable {
-    private struct State {
+    private struct State: Sendable {
         var lastEmitTime: CFAbsoluteTime = 0
         var lastPercent: Int = -1
         var lastTenthMB: Int64 = -1

@@ -3,6 +3,7 @@ import AVFoundation
 import MediaToolbox
 import Accelerate
 import SwiftUI
+import Combine
 import QuartzCore
 import os
 
@@ -23,7 +24,7 @@ final class VisualizerFrameRing: Sendable {
     static let bandCount = 40
     static let capacity = 36
 
-    private struct Storage {
+    private struct Storage: Sendable {
         var buffer = [Float](repeating: 0.04, count: VisualizerFrameRing.capacity * VisualizerFrameRing.bandCount)
         var head: Int = 0
         var tail: Int = 0
@@ -306,7 +307,7 @@ final class RealTimeFFTProcessor: @unchecked Sendable {
     private let dspQueue = DispatchQueue(label: "com.sonora.fft.dsp", qos: .userInitiated)
 
     // Lock-protected pre-allocated audio staging ring (audio thread -> dspQueue, zero allocations)
-    private struct StagingRing {
+    private struct StagingRing: Sendable {
         static let capacity = 16_384
         var samples = [Float](repeating: 0, count: StagingRing.capacity)
         var readIdx: Int = 0
@@ -398,10 +399,11 @@ final class RealTimeFFTProcessor: @unchecked Sendable {
                 s.available -= overflow
             }
 
-            let firstPart = min(toCopy, cap - s.writeIdx)
+            let writeIdx = s.writeIdx
+            let firstPart = min(toCopy, cap - writeIdx)
             s.samples.withUnsafeMutableBufferPointer { dst in
                 guard let base = dst.baseAddress else { return }
-                memcpy(base.advanced(by: s.writeIdx), ptr.advanced(by: srcOffset), firstPart * MemoryLayout<Float>.size)
+                memcpy(base.advanced(by: writeIdx), ptr.advanced(by: srcOffset), firstPart * MemoryLayout<Float>.size)
                 let rem = toCopy - firstPart
                 if rem > 0 {
                     memcpy(base, ptr.advanced(by: srcOffset + firstPart), rem * MemoryLayout<Float>.size)
@@ -446,11 +448,12 @@ final class RealTimeFFTProcessor: @unchecked Sendable {
                 }
                 sr = s.sampleRate
                 let cap = StagingRing.capacity
-                let firstPart = min(avail, cap - s.readIdx)
+                let readIdx = s.readIdx
+                let firstPart = min(avail, cap - readIdx)
                 s.samples.withUnsafeBufferPointer { src in
                     drainScratch.withUnsafeMutableBufferPointer { dst in
                         guard let sBase = src.baseAddress, let dBase = dst.baseAddress else { return }
-                        memcpy(dBase, sBase.advanced(by: s.readIdx), firstPart * MemoryLayout<Float>.size)
+                        memcpy(dBase, sBase.advanced(by: readIdx), firstPart * MemoryLayout<Float>.size)
                         let rem = avail - firstPart
                         if rem > 0 {
                             memcpy(dBase.advanced(by: firstPart), sBase, rem * MemoryLayout<Float>.size)
