@@ -26,6 +26,8 @@ struct ContentView: View {
                     .allowsHitTesting(selectedTab == 2)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(!showNowPlaying)
+            .accessibilityHidden(showNowPlaying)
             .animation(SonoraMotion.resolve(SonoraMotion.gentle, reduceMotion: reduceMotion), value: selectedTab)
             .background(SonoraSurface.canvasBackground(oledBlack: library.oledBlackMode).ignoresSafeArea())
 
@@ -33,7 +35,7 @@ struct ContentView: View {
             VStack(spacing: 10) {
                 if let track = player.currentTrack {
                     SwipeableMiniPlayerBar(track: track) {
-                        withAnimation(SonoraMotion.resolve(SonoraMotion.smooth, reduceMotion: reduceMotion)) {
+                        withAnimation(SonoraMotion.resolve(SonoraMotion.playerPresent, reduceMotion: reduceMotion)) {
                             showNowPlaying = true
                         }
                     }
@@ -45,11 +47,21 @@ struct ContentView: View {
                     .padding(.horizontal, 38)
             }
             .padding(.bottom, 6)
+            .allowsHitTesting(!showNowPlaying)
+            .accessibilityHidden(showNowPlaying)
             .animation(SonoraMotion.resolve(SonoraMotion.smooth, reduceMotion: reduceMotion), value: player.currentTrack?.id)
+
+            // Backing dim scrim isolates the opening player from underlying tabs & mini-player
+            Color.black
+                .opacity(showNowPlaying ? 0.58 : 0)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .zIndex(9)
+                .animation(SonoraMotion.resolve(SonoraMotion.playerPresent, reduceMotion: reduceMotion), value: showNowPlaying)
 
             if showNowPlaying {
                 NowPlayingView(onDismiss: {
-                    withAnimation(SonoraMotion.resolve(SonoraMotion.smooth, reduceMotion: reduceMotion)) {
+                    withAnimation(SonoraMotion.resolve(SonoraMotion.playerPresent, reduceMotion: reduceMotion)) {
                         showNowPlaying = false
                     }
                 })
@@ -59,7 +71,6 @@ struct ContentView: View {
                 .zIndex(10)
             }
         }
-        .animation(SonoraMotion.resolve(SonoraMotion.smooth, reduceMotion: reduceMotion), value: showNowPlaying)
     }
 }
 

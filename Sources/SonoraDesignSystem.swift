@@ -29,10 +29,14 @@ enum SonoraSurface {
 }
 
 enum SonoraMotion {
-    static let snappy = Animation.spring(response: 0.30, dampingFraction: 0.84)
+    static let playerPresent = Animation.spring(response: 0.36, dampingFraction: 0.88)
+    static let snappy = Animation.spring(response: 0.30, dampingFraction: 0.86)
     static let smooth = Animation.spring(response: 0.38, dampingFraction: 0.86)
-    static let gentle = Animation.easeInOut(duration: 0.24)
-    static let reduced = Animation.easeInOut(duration: 0.16)
+    static let gentle = Animation.easeInOut(duration: 0.22)
+    static let modeOut = Animation.easeOut(duration: 0.11)
+    static let modeIn = Animation.easeOut(duration: 0.20).delay(0.08)
+    static let reduced = Animation.easeInOut(duration: 0.15)
+    static let reducedIn = Animation.easeInOut(duration: 0.15).delay(0.06)
 
     static func resolve(_ animation: Animation, reduceMotion: Bool) -> Animation {
         reduceMotion ? reduced : animation

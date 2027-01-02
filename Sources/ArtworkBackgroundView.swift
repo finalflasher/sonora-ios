@@ -275,7 +275,14 @@ struct ArtworkImageView: View {
         if loadedKey == requestKey, let img = loadedImage {
             return img
         }
-        return SonoraImageCache.shared.image(for: url.absoluteString, maxPixelSize: maxPixelSize)
+        if let exact = SonoraImageCache.shared.image(for: url.absoluteString, maxPixelSize: maxPixelSize) {
+            return exact
+        }
+        if maxPixelSize > 420,
+           let thumb = SonoraImageCache.shared.image(for: url.absoluteString, maxPixelSize: 420) {
+            return thumb
+        }
+        return nil
     }
 
     var body: some View {
@@ -355,65 +362,63 @@ struct BreathingMeshBackdrop: View {
 
     var body: some View {
         if oledBlack {
-            Color.black.ignoresSafeArea()
+            Color.black
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
         } else {
-            GeometryReader { geo in
-                let w = geo.size.width
-                let h = geo.size.height
-                let accent = colors.indices.contains(0) ? colors[0] : Color(white: 0.4)
-                let mid = colors.indices.contains(1) ? colors[1] : Color(white: 0.18)
-                let deep = colors.indices.contains(2) ? colors[2] : Color(white: 0.06)
-                let secondary = colors.indices.contains(3) ? colors[3] : accent
+            let refW = max(UIScreen.main.bounds.width, 320)
+            let accent = colors.indices.contains(0) ? colors[0] : Color(white: 0.4)
+            let mid = colors.indices.contains(1) ? colors[1] : Color(white: 0.18)
+            let deep = colors.indices.contains(2) ? colors[2] : Color(white: 0.06)
+            let secondary = colors.indices.contains(3) ? colors[3] : accent
 
-                ZStack {
-                    Color(red: 0.025, green: 0.025, blue: 0.035)
+            ZStack {
+                Color(red: 0.025, green: 0.025, blue: 0.035)
 
-                    LinearGradient(
-                        colors: [
-                            mid.opacity(0.82),
-                            deep.opacity(0.95),
-                            Color(red: 0.02, green: 0.02, blue: 0.03)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
+                LinearGradient(
+                    colors: [
+                        mid.opacity(0.82),
+                        deep.opacity(0.95),
+                        Color(red: 0.02, green: 0.02, blue: 0.03)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
 
-                    // Dual-Contrast GPU RadialGradient atmospheric bloom (zero live blur = 120fps)
-                    RadialGradient(
-                        colors: [
-                            accent.opacity(0.30),
-                            mid.opacity(0.12),
-                            Color.clear
-                        ],
-                        center: UnitPoint(x: 0.35, y: 0.22),
-                        startRadius: 10,
-                        endRadius: w * 0.82
-                    )
+                // Dual-Contrast GPU RadialGradient atmospheric bloom (zero live blur = 120fps)
+                RadialGradient(
+                    colors: [
+                        accent.opacity(0.30),
+                        mid.opacity(0.12),
+                        Color.clear
+                    ],
+                    center: UnitPoint(x: 0.35, y: 0.22),
+                    startRadius: 10,
+                    endRadius: refW * 0.82
+                )
 
-                    RadialGradient(
-                        colors: [
-                            secondary.opacity(0.20),
-                            Color.clear
-                        ],
-                        center: UnitPoint(x: 0.78, y: 0.48),
-                        startRadius: 8,
-                        endRadius: w * 0.68
-                    )
+                RadialGradient(
+                    colors: [
+                        secondary.opacity(0.20),
+                        Color.clear
+                    ],
+                    center: UnitPoint(x: 0.78, y: 0.48),
+                    startRadius: 8,
+                    endRadius: refW * 0.68
+                )
 
-                    // Subtle bottom dark scrim for crisp controls contrast
-                    LinearGradient(
-                        colors: [
-                            Color.black.opacity(0.06),
-                            Color.black.opacity(0.26),
-                            Color.black.opacity(0.76)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
-                .frame(width: w, height: h)
-                .clipped()
+                // Subtle bottom dark scrim for crisp controls contrast
+                LinearGradient(
+                    colors: [
+                        Color.black.opacity(0.06),
+                        Color.black.opacity(0.26),
+                        Color.black.opacity(0.76)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
         }
     }

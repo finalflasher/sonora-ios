@@ -27,7 +27,7 @@ struct NowPlayingView: View {
     @State private var showLogs: Bool = false
     @State private var showMoreSheet: Bool = false
     @State private var moreSheetHeight: CGFloat = 340
-    @State private var visualizerSheetHeight: CGFloat = 256
+    @State private var visualizerSheetHeight: CGFloat = 410
     @State private var showArtistSheet: Bool = false
     @State private var showAlbumSheet: Bool = false
     @State private var dismissDragY: CGFloat = 0
@@ -36,7 +36,17 @@ struct NowPlayingView: View {
 
     private var accent: Color { player.accentColor }
 
+    private var modeTransition: AnyTransition {
+        let outAnim = reduceMotion ? SonoraMotion.reduced : SonoraMotion.modeOut
+        let inAnim = reduceMotion ? SonoraMotion.reducedIn : SonoraMotion.modeIn
+        return .asymmetric(
+            insertion: .opacity.animation(inAnim),
+            removal: .opacity.animation(outAnim)
+        )
+    }
+
     private func performDismiss() {
+        isDismissDragging = false
         if let onDismiss {
             onDismiss()
         } else {
@@ -91,96 +101,113 @@ struct NowPlayingView: View {
     private var track: Track? { player.currentTrack }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Clean Apple Music Top Grabber (dedicated 1:1 pull-down handle even when lyrics are scrolled)
-            Color.clear
-                .frame(height: 28)
-                .overlay(
-                    Capsule()
-                        .fill(.white.opacity(0.34))
-                        .frame(width: 38, height: 4.5)
-                )
-                .contentShape(Rectangle())
-                .onTapGesture { performDismiss() }
-                .gesture(pullDownGesture(minimumDistance: 6, requireLyricsAtTop: false))
+        let dragCornerRadius: CGFloat = (dismissDragY > 1 && !reduceMotion) ? min(38, dismissDragY * 0.22) : 0
 
-            if let track {
-                Group {
-                    switch mode {
-                    case .artwork:
-                        artworkSection(track: track)
-                            .transition(.opacity)
-                    case .lyrics:
-                        VStack(spacing: 0) {
-                            compactHeader(track: track)
-                                .contentShape(Rectangle())
-                                .gesture(pullDownGesture(minimumDistance: 8, requireLyricsAtTop: false))
-                            lyricsSection(track: track)
-                        }
-                        .transition(.opacity)
-                    }
-                }
-                .animation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion), value: mode)
-
-                // 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock (Lyrics • AirPlay • Visualizer)
-                SwipeableNowPlayingDock(
-                    mode: $mode,
-                    visualizerActive: library.showAudioVisualizer,
-                    accent: accent,
-                    secondaryAccent: secondaryAccent,
-                    onOpenVisualizer: { showVisualizerSheet = true }
-                )
-                .padding(.horizontal, 24)
-                .padding(.top, 6)
-
-                // Subtle Swipe-Up Cue for Up Next Queue (moved below player)
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    showQueueSheet = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chevron.up")
-                            .font(.system(size: 10, weight: .bold))
-                        Text("Up Next")
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        if player.queue.count > 1 {
-                            Text("• \(player.queue.count)")
-                                .font(.system(size: 10, weight: .medium, design: .rounded))
-                                .foregroundStyle(.white.opacity(0.45))
-                        }
-                    }
-                    .foregroundStyle(.white.opacity(0.58))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 5)
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 4)
-                .padding(.bottom, 6)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
+        ZStack {
+            // Solid opaque full-bleed base + atmospheric backdrop from Frame 1 (never leaks underlying screen)
             BreathingMeshBackdrop(
                 artworkURL: track?.highResArtworkURL,
                 colors: player.dominantColors,
                 bassLevel: player.bassLevel,
                 oledBlack: library.oledBlackMode
             )
-        }
-        .overlay {
+
+            VStack(spacing: 0) {
+                // Clean Apple Music Top Grabber (dedicated 1:1 pull-down handle even when lyrics are scrolled)
+                Color.clear
+                    .frame(height: 28)
+                    .overlay(
+                        Capsule()
+                            .fill(.white.opacity(0.34))
+                            .frame(width: 38, height: 4.5)
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture { performDismiss() }
+                    .gesture(pullDownGesture(minimumDistance: 6, requireLyricsAtTop: false))
+
+                if let track {
+                    // Single ZStack with non-overlapping asymmetric opacity transitions prevents
+                    // artwork-mode player controls from ever ghosting behind the lyrics panel.
+                    ZStack {
+                        switch mode {
+                        case .artwork:
+                            VStack(spacing: 0) {
+                                artworkSection(track: track)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .compositingGroup()
+                            .transition(modeTransition)
+                        case .lyrics:
+                            VStack(spacing: 0) {
+                                compactHeader(track: track)
+                                    .contentShape(Rectangle())
+                                    .gesture(pullDownGesture(minimumDistance: 8, requireLyricsAtTop: false))
+                                lyricsSection(track: track)
+                                    .id("lyrics-\(track.id)")
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .compositingGroup()
+                            .transition(modeTransition)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    // 120fps Finger-Tracking Swipeable Liquid Glass Bottom Dock (Lyrics • AirPlay • Visualizer)
+                    SwipeableNowPlayingDock(
+                        mode: $mode,
+                        visualizerActive: library.showAudioVisualizer,
+                        accent: accent,
+                        secondaryAccent: secondaryAccent,
+                        onOpenVisualizer: { showVisualizerSheet = true }
+                    )
+                    .padding(.horizontal, 24)
+                    .padding(.top, 6)
+
+                    // Subtle Swipe-Up Cue for Up Next Queue (moved below player)
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showQueueSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 10, weight: .bold))
+                            Text("Up Next")
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            if player.queue.count > 1 {
+                                Text("• \(player.queue.count)")
+                                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.45))
+                            }
+                        }
+                        .foregroundStyle(.white.opacity(0.58))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 5)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                    .padding(.bottom, 6)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
             Color.black
                 .opacity(showVisualizerSheet ? (library.oledBlackMode ? 0.34 : 0.38) : 0)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
                 .animation(SonoraMotion.resolve(SonoraMotion.gentle, reduceMotion: reduceMotion), value: showVisualizerSheet)
         }
-        .clipShape(RoundedRectangle(cornerRadius: dismissDragY > 1 && !reduceMotion ? min(38, dismissDragY * 0.22) : 0, style: .continuous))
+        .compositingGroup()
+        .mask {
+            RoundedRectangle(cornerRadius: dragCornerRadius, style: .continuous)
+                .ignoresSafeArea()
+        }
         .offset(y: dismissDragY)
         .simultaneousGesture(pullDownGesture(minimumDistance: 16, requireLyricsAtTop: true))
         .onAppear {
             dismissDragY = 0
             isDismissDragging = false
+            lyricsAtTop = true
             player.visualizer.sensitivity = library.visualizerSensitivity
             player.visualizer.smoothness = library.visualizerSmoothness
         }
@@ -188,6 +215,9 @@ struct NowPlayingView: View {
             if newMode == .lyrics {
                 lyricsAtTop = true
             }
+        }
+        .onChange(of: player.currentTrack?.id) { _, _ in
+            lyricsAtTop = true
         }
         .onChange(of: library.visualizerSensitivity) { _, newVal in
             player.visualizer.sensitivity = newVal
@@ -209,13 +239,13 @@ struct NowPlayingView: View {
                 .presentationDetents([.large])
         }
         .sheet(isPresented: $showVisualizerSheet) {
-            let maxSheetH = max(240, UIScreen.main.bounds.height * 0.78)
-            let fittedH = min(max(visualizerSheetHeight, 220), maxSheetH)
+            let maxSheetH = max(340, UIScreen.main.bounds.height * 0.80)
+            let fittedH = min(max(visualizerSheetHeight + 8, 300), maxSheetH)
             VisualizerSettingsSheetView()
                 .environmentObject(player)
                 .environmentObject(library)
                 .onPreferenceChange(SheetContentHeightKey.self) { h in
-                    if h > 100 && abs(h - visualizerSheetHeight) > 1 {
+                    if h > 120 && abs(h - visualizerSheetHeight) > 1 {
                         visualizerSheetHeight = h
                     }
                 }
@@ -1561,98 +1591,102 @@ struct VisualizerSettingsSheetView: View {
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 12) {
-            HStack {
-                HStack(spacing: 8) {
-                    Image(systemName: "waveform.path")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(accent)
-                        .frame(width: 28, height: 28)
-                        .background(accent.opacity(0.18), in: Circle())
-                    Text("Live Visualizer")
-                        .font(.system(size: 17, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+            VStack(spacing: 14) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "waveform.path")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(accent)
+                            .frame(width: 30, height: 30)
+                            .background(accent.opacity(0.18), in: Circle())
+                        Text("Live Visualizer")
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                            .truncationMode(.tail)
+                    }
+                    .layoutPriority(1)
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        library.resetVisualizerDefaults()
+                    } label: {
+                        Text("Reset")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.82))
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(.white.opacity(0.11), in: Capsule())
+                            .frame(minHeight: SonoraMetrics.minTapTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    Toggle("Live Visualizer", isOn: $library.showAudioVisualizer)
+                        .labelsHidden()
+                        .tint(accent)
+                        .fixedSize()
                 }
+                .frame(minHeight: SonoraMetrics.minTapTarget)
+                .padding(.top, 22)
 
-                Spacer()
+                Divider()
+                    .overlay(.white.opacity(0.10))
 
-                Button("Reset") {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    library.resetVisualizerDefaults()
-                }
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.75))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.white.opacity(0.10), in: Capsule())
+                VStack(spacing: 14) {
+                    liveSliderRow(
+                        title: "Sensitivity",
+                        valueText: String(format: "%.2fx", library.visualizerSensitivity),
+                        value: $library.visualizerSensitivity,
+                        range: 0.10...1.90,
+                        step: 0.05
+                    )
 
-                Toggle("", isOn: $library.showAudioVisualizer)
-                    .labelsHidden()
-                    .tint(accent)
-            }
-            .padding(.top, 14)
+                    liveSliderRow(
+                        title: "Smoothness",
+                        valueText: "\(Int((library.visualizerSmoothness * 100).rounded()))%",
+                        value: $library.visualizerSmoothness,
+                        range: 0.53...1.27,
+                        step: 0.01
+                    )
 
-            VStack(spacing: 12) {
-                liveSliderRow(
-                    title: "Sensitivity",
-                    valueText: String(format: "%.2fx", library.visualizerSensitivity),
-                    value: $library.visualizerSensitivity,
-                    range: 0.10...1.90,
-                    step: 0.05
-                )
+                    liveSliderRow(
+                        title: "Height",
+                        valueText: "\(Int((library.visualizerHeightFraction * 100).rounded()))%",
+                        value: $library.visualizerHeightFraction,
+                        range: 0.55...1.15,
+                        step: 0.01
+                    )
 
-                liveSliderRow(
-                    title: "Smoothness",
-                    valueText: "\(Int((library.visualizerSmoothness * 100).rounded()))%",
-                    value: $library.visualizerSmoothness,
-                    range: 0.53...1.27,
-                    step: 0.01
-                )
+                    liveSliderRow(
+                        title: "Opacity",
+                        valueText: "\(Int((library.visualizerOpacity * 100).rounded()))%",
+                        value: $library.visualizerOpacity,
+                        range: 0.24...0.98,
+                        step: 0.01
+                    )
 
-                liveSliderRow(
-                    title: "Height",
-                    valueText: "\(Int((library.visualizerHeightFraction * 100).rounded()))%",
-                    value: $library.visualizerHeightFraction,
-                    range: 0.55...1.15,
-                    step: 0.01
-                )
-
-                liveSliderRow(
-                    title: "Opacity",
-                    valueText: "\(Int((library.visualizerOpacity * 100).rounded()))%",
-                    value: $library.visualizerOpacity,
-                    range: 0.24...0.98,
-                    step: 0.01
-                )
-
-                HStack(spacing: 12) {
-                    Text("Bars")
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .frame(width: 82, alignment: .leading)
-
-                    Slider(
+                    liveSliderRow(
+                        title: "Bars",
+                        valueText: "\(library.visualizerBarCount)",
                         value: Binding(
                             get: { Double(library.visualizerBarCount) },
                             set: { library.visualizerBarCount = Int($0.rounded()) }
                         ),
-                        in: 38...74,
+                        range: 38...74,
                         step: 2
                     )
-                    .tint(accent)
-                    .controlSize(.small)
-
-                    Text("\(library.visualizerBarCount)")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(accent)
-                        .frame(width: 46, alignment: .trailing)
                 }
+                .disabled(!library.showAudioVisualizer)
+                .opacity(library.showAudioVisualizer ? 1.0 : 0.42)
             }
-            .disabled(!library.showAudioVisualizer)
-            .opacity(library.showAudioVisualizer ? 1.0 : 0.42)
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 16)
+            .padding(.horizontal, SonoraMetrics.pageMargin)
+            .padding(.bottom, 20)
             .background(
                 GeometryReader { geo in
                     Color.clear.preference(key: SheetContentHeightKey.self, value: geo.size.height)
@@ -1673,23 +1707,28 @@ struct VisualizerSettingsSheetView: View {
         range: ClosedRange<Double>,
         step: Double
     ) -> some View {
-        HStack(spacing: 12) {
-            Text(title)
-                .font(.system(size: 13, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.85))
-                .frame(width: 82, alignment: .leading)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-            // Normal Apple slider size (not the oversized thumb), with a
-            // consistent step so every row moves and reads the same way.
+                Spacer(minLength: 8)
+
+                Text(valueText)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
             Slider(value: value, in: range, step: step)
                 .tint(accent)
-                .controlSize(.small)
-
-            Text(valueText)
-                .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
-                .foregroundStyle(accent)
-                .frame(width: 46, alignment: .trailing)
+                .frame(minHeight: 30)
         }
+        .frame(minHeight: SonoraMetrics.minTapTarget)
     }
 }
 

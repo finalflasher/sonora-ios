@@ -1,5 +1,13 @@
 # Sonora iOS Release Notes
 
+## v3.2.9 (Build 32) — 2027-01-02
+
+### Player Transitions, Lyrics Clean Swap & Visualizer Sheet Polish
+- **Zero-Ghost Full-Player Open & Close**: Removed `GeometryReader` from `BreathingMeshBackdrop` so the player backdrop is 100% full-bleed opaque on Frame 1, isolated `.ultraThinMaterial` compositing via `.compositingGroup()` and a full-bleed `.mask` (preserving the 1:1 pull-down corner-radius morph without exposing safe-area edges), added a backing dim scrim and hit-test isolation in `ContentView`, removed competing double animations, and added instant Frame-1 thumbnail fallback in `ArtworkImageView` so no old screen, previous track, or placeholder flashes when opening or rapidly toggling the player.
+- **Zero-Overlap Live Visualizer Settings Sheet**: Refactored `VisualizerSettingsSheetView` to a clean 2-line Apple Settings slider layout (title + monospaced value above a full-width slider, `44pt` touch targets, `22pt` drag-indicator clearance, Dynamic Type truncation/wrapping, and accurate `410pt` initial fitted height + `8pt` breathing margin) so no controls overlap on any iPhone width or Dynamic Type size while preserving every setting, default, Reset action, Toggle, dim scrim, and live 60fps preview 1-to-1.
+- **Zero-Ghost Lyrics Open & Close**: Wrapped `.artwork` and `.lyrics` modes as atomic `.compositingGroup()` branches inside a `ZStack` with non-overlapping asymmetric opacity transitions (`SonoraMotion.modeOut` `0.11s` → `SonoraMotion.modeIn` `0.20s` delayed `0.08s`, Reduce Motion `0.15s` clean fade) and `.id("lyrics-\(track.id)")` so artwork-mode controls never ghost behind the lyrics panel across synced/plain/loading/empty states, track changes, or rapid toggles.
+- **Unified Apple Motion Language (`SonoraMotion`)**: Added `playerPresent` (`spring(0.36, 0.88)`), `modeOut`, `modeIn`, and `reducedIn` tokens so player open/close, artwork↔lyrics swap, dock button reflow, and visualizer sheet scrim share one coherent, interruptible, Reduce Motion-aware motion system.
+
 ## v3.2.8 (Build 31) — 2027-01-02
 
 ### Live Audio Quality (kbps) Indicator on Player
