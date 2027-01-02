@@ -1,5 +1,12 @@
 # Sonora iOS Release Notes
 
+## v3.3.4 (Build 37) — 2027-01-02
+
+### JioSaavn Premium 320 kbps AAC Playback & Download Fix
+- **JioSaavn Account Session & Pro Entitlement (`JioSaavnAuthManager`, `HomeView`)**: Added in-app JioSaavn login (`WKWebView`), persistent session cookie capture/restoration, and `user.getDetails` Pro/Premium entitlement verification with automatic refresh before quality selection, expired-session detection, and full cache invalidation on login, logout, or entitlement change (zero hard-coded tokens, zero secrets in logs).
+- **Fixed Silent 64 kbps Downgrade & Added Authenticated `song.generateAuthToken` (`JioSaavnService`)**: Replaced the narrow `_96.mp4`/`_160.mp4` string replacement (which left `_64.mp4`, `_48.mp4`, `_12.mp4`, `_96_p.mp4`, and `.m4a` URLs untouched at 64 kbps while claiming 320 kbps) with authenticated `song.generateAuthToken` (`bitrate=320/160/96/64`, `Cookie` attached) plus a full regex suffix rewriter (`_(12|48|64|96|160|320)(_p)?\.(mp4|m4a)`), proper `320kbps` Bool/Number/String parsing, descending quality fallback (`320 → 160 → 96 → 64`), and `Content-Range` bitrate verification so silent CDN downgrades are detected and logged honestly without mislabelling the kbps pill.
+- **Quality- & Auth-Scoped Temp Cache + Unified Preload (`YouTubeMusicService`, `AudioPlayerManager`, `LibraryStore`)**: Tagged temp M4A cache files by bitrate and JioSaavn auth generation (`<id>__q<kbps>__g<gen>.m4a`), purged temp and stream caches on login/logout/entitlement change so pre-login 64 kbps files can never satisfy a Premium 320 kbps request, and wired `precacheNextTrack` (Next/Previous/Radio Mix/Crossfade preload) through the exact same JioSaavn-first 320 kbps pipeline used by first play and offline downloads.
+
 ## v3.3.3 (Build 36) — 2027-01-02
 
 ### Behind-Player Layer & Presentation Transform Fix

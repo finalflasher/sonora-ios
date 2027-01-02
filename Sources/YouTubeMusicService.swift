@@ -24,11 +24,73 @@ final class YouTubeMusicService {
         return dir
     }
 
-    func cachedTempM4AIfExists(trackID: String) -> URL? {
-        let dest = tempCacheDir.appendingPathComponent("\(trackID).m4a")
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path),
+    private func tempCacheFilename(trackID: String, bitrateKbps: Int, authGen: Int) -> String {
+        "\(trackID)__q\(max(0, bitrateKbps))__g\(authGen).m4a"
+    }
+
+    private func parseTempCacheMeta(filename: String, trackID: String) -> (kbps: Int, authGen: Int)? {
+        let prefix = "\(trackID)__q"
+        guard filename.hasPrefix(prefix), filename.hasSuffix(".m4a") else { return nil }
+        let body = String(filename.dropFirst(prefix.count).dropLast(4))
+        let parts = body.components(separatedBy: "__g")
+        guard parts.count == 2, let kbps = Int(parts[0]), let gen = Int(parts[1]) else { return nil }
+        return (kbps, gen)
+    }
+
+    /// Purges all temporary streamed M4A files (called on JioSaavn login/logout/entitlement change
+    /// so a low-bitrate pre-login cached file can never satisfy a Premium 320 kbps playback request).
+    func invalidateTempStreamCache(reason: String) {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: tempCacheDir,
+            includingPropertiesForKeys: nil,
+            options: .skipsHiddenFiles
+        ) else { return }
+        var removed = 0
+        for file in files {
+            if (try? FileManager.default.removeItem(at: file)) != nil {
+                removed += 1
+            }
+        }
+        if removed > 0 {
+            AppLogger.record(.stream, "Purged \(removed) temp cached M4A file(s) (\(reason))")
+        }
+    }
+
+    func cachedTempM4AIfExists(trackID: String, preferMaxQuality: Bool = false) -> URL? {
+        let currentAuthGen = JioSaavnAuthManager.shared.authGeneration
+        let saavnSignedIn = JioSaavnAuthManager.shared.hasSessionCookie
+
+        if let files = try? FileManager.default.contentsOfDirectory(
+            at: tempCacheDir,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: .skipsHiddenFiles
+        ) {
+            var best: (url: URL, kbps: Int)?
+            for file in files {
+                guard let meta = parseTempCacheMeta(filename: file.lastPathComponent, trackID: trackID) else { continue }
+                guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+                      let size = attrs[.size] as? Int64, size > 50_000 else { continue }
+                // Reject entries from a prior auth generation when requesting Max Quality
+                if preferMaxQuality && meta.authGen != currentAuthGen { continue }
+                // Reject low-bitrate cached files (< 250 kbps) when Max Quality + JioSaavn session is active
+                if preferMaxQuality && saavnSignedIn && meta.kbps > 0 && meta.kbps < 250 { continue }
+                if best == nil || meta.kbps > best!.kbps {
+                    best = (file, meta.kbps)
+                }
+            }
+            if let hit = best {
+                return hit.url
+            }
+        }
+
+        // Legacy untagged `<trackID>.m4a`: only reuse when NOT requesting Max Quality under an active JioSaavn session
+        if preferMaxQuality && saavnSignedIn {
+            return nil
+        }
+        let legacy = tempCacheDir.appendingPathComponent("\(trackID).m4a")
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: legacy.path),
            let size = attrs[.size] as? Int64, size > 50_000 {
-            return dest
+            return legacy
         }
         return nil
     }
@@ -245,15 +307,19 @@ final class YouTubeMusicService {
         }
     }
 
-    // Download verified M4A stream via chunked Range requests to local .m4a file
+    // Download verified M4A stream via chunked Range requests to local quality/auth-tagged .m4a file
     func downloadToTempM4A(stream: ResolvedStream, trackID: String) async -> URL? {
-        if let existing = cachedTempM4AIfExists(trackID: trackID) {
+        let authGen = JioSaavnAuthManager.shared.authGeneration
+        let targetKbps = stream.bitrateKbps ?? 0
+        if let existing = cachedTempM4AIfExists(trackID: trackID, preferMaxQuality: targetKbps >= 250) {
             let size = (try? FileManager.default.attributesOfItem(atPath: existing.path)[.size] as? Int64) ?? 0
             AppLogger.record(.stream, "Using cached local M4A (\(String(format: "%.1f", Double(size)/1_048_576.0)) MB)")
             return existing
         }
 
-        let dest = tempCacheDir.appendingPathComponent("\(trackID).m4a")
+        let dest = tempCacheDir.appendingPathComponent(
+            tempCacheFilename(trackID: trackID, bitrateKbps: targetKbps, authGen: authGen)
+        )
         let start = Date()
         let res = await downloadRangeChunked(stream: stream, dest: dest)
         if res.ok {
@@ -285,8 +351,27 @@ final class YouTubeMusicService {
         return (res.ok, res.size)
     }
 
+    /// Pre-caches the upcoming track using the exact same JioSaavn-first quality selection as live playback
+    /// so crossfade/Next/Radio Mix never inherit a lower-bitrate YouTube file when 320 kbps JioSaavn is available.
+    func precacheTrack(track: Track, preferMaxQuality: Bool) async {
+        if cachedTempM4AIfExists(trackID: track.id, preferMaxQuality: preferMaxQuality) != nil { return }
+        if preferMaxQuality,
+           let saavn = await JioSaavnService.shared.resolve320Stream(
+               title: track.title,
+               artist: track.artist,
+               expectedDuration: track.durationSeconds
+           ),
+           !saavn.isHLS {
+            _ = await downloadToTempM4A(stream: saavn, trackID: track.id)
+            return
+        }
+        guard let resolved = await resolveAudioStream(videoID: track.id, preferMaxQuality: preferMaxQuality),
+              !resolved.isHLS else { return }
+        _ = await downloadToTempM4A(stream: resolved, trackID: track.id)
+    }
+
     func precacheTrack(videoID: String, preferMaxQuality: Bool) async {
-        if cachedTempM4AIfExists(trackID: videoID) != nil { return }
+        if cachedTempM4AIfExists(trackID: videoID, preferMaxQuality: preferMaxQuality) != nil { return }
         guard let resolved = await resolveAudioStream(videoID: videoID, preferMaxQuality: preferMaxQuality),
               !resolved.isHLS else { return }
         _ = await downloadToTempM4A(stream: resolved, trackID: videoID)

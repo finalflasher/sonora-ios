@@ -400,7 +400,7 @@ final class AudioPlayerManager: ObservableObject {
                     return
                 }
             }
-            if let cached = YouTubeMusicService.shared.cachedTempM4AIfExists(trackID: track.id) {
+            if let cached = YouTubeMusicService.shared.cachedTempM4AIfExists(trackID: track.id, preferMaxQuality: library?.preferMaxQuality ?? true) {
                 self.hotSwapToEngine(localURL: cached, track: track, seekTo: resumeTime, play: wasPlaying)
                 return
             }
@@ -1505,7 +1505,7 @@ final class AudioPlayerManager: ObservableObject {
             }
 
             // 2. Instant pre-cached temp M4A check (0.0s start!)
-            if let cached = YouTubeMusicService.shared.cachedTempM4AIfExists(trackID: track.id) {
+            if let cached = YouTubeMusicService.shared.cachedTempM4AIfExists(trackID: track.id, preferMaxQuality: library?.preferMaxQuality ?? true) {
                 guard !Task.isCancelled, self.playbackGeneration == gen else { return }
                 await self.startLocalFilePlayback(
                     url: cached,
@@ -1523,15 +1523,15 @@ final class AudioPlayerManager: ObservableObject {
                 return
             }
 
-            // 3. Try JioSaavn 320 kbps AAC first when Max Quality is enabled, with seamless Vektor YouTube InnerTube fallback
+            // 3. Try JioSaavn (320 -> 160 -> 96 -> 64 verified descending) first when Max Quality is enabled, with seamless Vektor YouTube InnerTube fallback
             let maxQ = library?.preferMaxQuality ?? true
             var candidates: [ResolvedStream] = []
-            if maxQ, let saavn = await JioSaavnService.shared.resolve320Stream(
-                title: track.title,
-                artist: track.artist,
-                expectedDuration: track.durationSeconds
-            ) {
-                candidates.append(saavn)
+            if maxQ {
+                candidates = await JioSaavnService.shared.resolveStreams(
+                    title: track.title,
+                    artist: track.artist,
+                    expectedDuration: track.durationSeconds
+                )
             }
             if candidates.isEmpty {
                 candidates = await YouTubeMusicService.shared.resolveAudioStreams(videoID: track.id, preferMaxQuality: maxQ)
@@ -2021,7 +2021,7 @@ final class AudioPlayerManager: ObservableObject {
         if library?.isDownloaded(nextTrack.id) == true { return }
         let maxQ = library?.preferMaxQuality ?? true
         precacheTask = Task.detached(priority: .utility) {
-            await YouTubeMusicService.shared.precacheTrack(videoID: nextTrack.id, preferMaxQuality: maxQ)
+            await YouTubeMusicService.shared.precacheTrack(track: nextTrack, preferMaxQuality: maxQ)
         }
     }
 
@@ -2872,7 +2872,7 @@ final class AudioPlayerManager: ObservableObject {
                 if FileManager.default.fileExists(atPath: localURL.path) {
                     inspectLocalAudioQuality(url: localURL, trackID: track.id, generation: playbackGeneration)
                 }
-            } else if let cached = YouTubeMusicService.shared.cachedTempM4AIfExists(trackID: track.id) {
+            } else if let cached = YouTubeMusicService.shared.cachedTempM4AIfExists(trackID: track.id, preferMaxQuality: library?.preferMaxQuality ?? true) {
                 inspectLocalAudioQuality(url: cached, trackID: track.id, generation: playbackGeneration)
             }
             AppLogger.shared.log(.info, "Restored playback (paused) '\(track.title)' at \(Int(pos))s")

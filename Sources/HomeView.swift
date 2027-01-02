@@ -15,8 +15,8 @@ struct HomeView: View {
     @State private var showLogin: Bool = false
 
     private var appVersionDisplay: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.3.3"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "36"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.3.4"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "37"
         return "\(short) (Build \(build))"
     }
 
@@ -419,14 +419,16 @@ struct SettingsSheetView: View {
     @EnvironmentObject var player: AudioPlayerManager
     @EnvironmentObject var library: LibraryStore
     @ObservedObject var auth = YouTubeAuthManager.shared
+    @ObservedObject var saavnAuth = JioSaavnAuthManager.shared
     @Environment(\.dismiss) var dismiss
     @State private var showLogin = false
+    @State private var showSaavnLogin = false
     @State private var showLogs = false
     @State private var showEQ = false
 
     private var appVersionDisplay: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.3.3"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "36"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.3.4"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "37"
         return "\(short) (Build \(build))"
     }
 
@@ -493,6 +495,117 @@ struct SettingsSheetView: View {
                     }
                 } header: {
                     Text("YouTube Music Account")
+                }
+
+                // MARK: - JioSaavn Account (320 kbps Pro)
+                Section {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(
+                                    saavnAuth.entitlementState == .pro ? Color.green.opacity(0.18) :
+                                    saavnAuth.entitlementState == .expired ? Color.orange.opacity(0.18) :
+                                    saavnAuth.isSignedIn ? Color.teal.opacity(0.18) :
+                                    Color.secondary.opacity(0.16)
+                                )
+                                .frame(width: 44, height: 44)
+                            Image(systemName:
+                                saavnAuth.entitlementState == .pro ? "checkmark.seal.fill" :
+                                saavnAuth.entitlementState == .expired ? "exclamationmark.triangle.fill" :
+                                saavnAuth.isSignedIn ? "music.note.house.fill" : "person.crop.circle.fill"
+                            )
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundStyle(
+                                    saavnAuth.entitlementState == .pro ? Color.green :
+                                    saavnAuth.entitlementState == .expired ? Color.orange :
+                                    saavnAuth.isSignedIn ? Color.teal : Color.secondary
+                                )
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(saavnAuth.accountLabel)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .truncationMode(.tail)
+                            if saavnAuth.entitlementState == .pro {
+                                Text("JioSaavn Pro verified · 320 kbps AAC active")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            } else if saavnAuth.entitlementState == .expired {
+                                Text("Session expired — sign in again for 320 kbps")
+                                    .font(.footnote)
+                                    .foregroundStyle(.orange)
+                            } else if saavnAuth.isSignedIn {
+                                Text("Session attached to JioSaavn streams & downloads")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Sign in with your JioSaavn Pro account for authorized 320 kbps AAC")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+                    }
+                    .padding(.vertical, 4)
+
+                    if saavnAuth.isSignedIn {
+                        Button {
+                            Task { await saavnAuth.refreshEntitlementIfNeeded(force: true) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                settingsIconTile("arrow.clockwise.circle.fill", color: .teal)
+                                Text(saavnAuth.isRefreshingEntitlement ? "Refreshing Session..." : "Refresh JioSaavn Session")
+                                    .font(.body)
+                                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+                            }
+                        }
+                        .disabled(saavnAuth.isRefreshingEntitlement)
+
+                        if saavnAuth.entitlementState == .expired {
+                            Button {
+                                showSaavnLogin = true
+                            } label: {
+                                HStack(spacing: 12) {
+                                    settingsIconTile("arrow.right.circle.fill", color: player.accentColor)
+                                    Text("Sign in to JioSaavn Again")
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(player.accentColor)
+                                        .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+                                }
+                            }
+                        }
+
+                        Button(role: .destructive) {
+                            saavnAuth.signOut()
+                        } label: {
+                            HStack(spacing: 12) {
+                                settingsIconTile("rectangle.portrait.and.arrow.right", color: .red)
+                                Text("Sign Out of JioSaavn")
+                                    .font(.body)
+                                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+                            }
+                        }
+                    } else {
+                        Button {
+                            showSaavnLogin = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                settingsIconTile("arrow.right.circle.fill", color: player.accentColor)
+                                Text("Sign in to JioSaavn")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(player.accentColor)
+                                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("JioSaavn Account")
                 }
 
                 // MARK: - Audio & Streaming
@@ -633,6 +746,9 @@ struct SettingsSheetView: View {
             }
             .sheet(isPresented: $showLogin) {
                 YouTubeLoginSheet()
+            }
+            .sheet(isPresented: $showSaavnLogin) {
+                JioSaavnLoginSheet()
             }
             .sheet(isPresented: $showLogs) {
                 LogsView()
