@@ -29,6 +29,8 @@ private final class NowPlayingDragGate {
 struct NowPlayingView: View {
     @Environment(\.dismiss) var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var presentationID: Int = 0
+    var presentationMetrics: PlayerPresentationMetrics? = nil
     var onDismiss: (() -> Void)? = nil
 
     enum BottomMode {
@@ -45,6 +47,9 @@ struct NowPlayingView: View {
             isDismissDragging = false
             dragGate.isDismissDragging = false
             dragGate.onDragActiveChanged?(false)
+        }
+        if reduceMotion {
+            dismissDragY = 0
         }
         if let onDismiss {
             onDismiss()
@@ -64,7 +69,9 @@ struct NowPlayingView: View {
             dragGate.isDismissDragging = true
             dragGate.onDragActiveChanged?(true)
         }
-        dismissDragY = max(0, dy)
+        let clampedY = max(0, dy)
+        dismissDragY = clampedY
+        presentationMetrics?.update(dragProgress: min(1, clampedY / 320.0), ownerID: presentationID)
     }
 
     private func handleDragEnded(_ val: DragGesture.Value, requireLyricsAtTop: Bool) {
@@ -82,6 +89,7 @@ struct NowPlayingView: View {
             } else {
                 withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
                     dismissDragY = 0
+                    presentationMetrics?.update(dragProgress: 0, ownerID: presentationID)
                 }
             }
         } else if !requireLyricsAtTop || !dragGate.isLyricsMode {
@@ -89,11 +97,13 @@ struct NowPlayingView: View {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
                     dismissDragY = 0
+                    presentationMetrics?.update(dragProgress: 0, ownerID: presentationID)
                 }
                 dragGate.onSwipeUpQueue?()
             } else if dismissDragY != 0 {
                 withAnimation(SonoraMotion.resolve(SonoraMotion.snappy, reduceMotion: reduceMotion)) {
                     dismissDragY = 0
+                    presentationMetrics?.update(dragProgress: 0, ownerID: presentationID)
                 }
             }
         }
@@ -119,6 +129,7 @@ struct NowPlayingView: View {
             .onAppear {
                 dismissDragY = 0
                 isDismissDragging = false
+                presentationMetrics?.activate(ownerID: presentationID)
                 dragGate.reset()
                 dragGate.onPerformDismiss = { performDismiss() }
                 dragGate.onGrabberDragChanged = { handleDragChanged($0, requireLyricsAtTop: false) }
@@ -130,6 +141,7 @@ struct NowPlayingView: View {
                     dragGate.isDismissDragging = false
                     dragGate.onDragActiveChanged?(false)
                 }
+                presentationMetrics?.resetIfOwner(presentationID)
             }
     }
 }
@@ -365,23 +377,13 @@ private struct NowPlayingContentView: View, Equatable {
                 .presentationCornerRadius(28)
         }
         .sheet(isPresented: $showQueueSheet) {
-            NavigationStack {
-                queueSection
-                    .padding(.top, 8)
-                    .background((library.oledBlackMode ? Color.black : Color(red: 0.05, green: 0.05, blue: 0.07)).ignoresSafeArea())
-                    .navigationTitle("Up Next")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showQueueSheet = false }
-                                .foregroundStyle(accent)
-                        }
-                    }
-            }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            .presentationCornerRadius(28)
-            .tint(accent)
+            UpNextQueueSheetView(onDone: { showQueueSheet = false })
+                .environmentObject(player)
+                .environmentObject(library)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+                .tint(accent)
         }
         .sheet(isPresented: $showLyricShare) {
             if let track {
@@ -1024,88 +1026,172 @@ private struct NowPlayingContentView: View, Equatable {
         return player.syncedLyrics.lastIndex { $0.time <= player.currentTime + player.lyricSyncOffset + 0.12 }
     }
 
-    private var queueSection: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Button {
-                    player.isShuffleEnabled.toggle()
-                } label: {
-                    Label("Shuffle", systemImage: "shuffle")
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
-                        .background(player.isShuffleEnabled ? Color.white : Color.white.opacity(0.14), in: Capsule())
-                        .foregroundStyle(player.isShuffleEnabled ? .black : .white)
-                }
-
-                Button {
-                    player.cycleRepeatMode()
-                } label: {
-                    let icon = player.repeatMode == .one ? "repeat.1" : "repeat"
-                    let label = player.repeatMode == .off ? "Repeat" : (player.repeatMode == .all ? "Repeat All" : "Repeat One")
-                    Label(label, systemImage: icon)
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
-                        .background(player.repeatMode != .off ? Color.white : Color.white.opacity(0.14), in: Capsule())
-                        .foregroundStyle(player.repeatMode != .off ? .black : .white)
-                }
-
-                Button {
-                    library.autoplayEnabled.toggle()
-                } label: {
-                    Label("Autoplay", systemImage: "infinity")
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
-                        .background(library.autoplayEnabled ? Color.white : Color.white.opacity(0.14), in: Capsule())
-                        .foregroundStyle(library.autoplayEnabled ? .black : .white)
-                }
-            }
-            .padding(.horizontal, 22)
-
-            List {
-                ForEach(Array(player.queue.enumerated()), id: \.element.id) { idx, item in
-                    HStack(spacing: 12) {
-                        ArtworkImageView(url: item.highResArtworkURL, cornerRadius: 8)
-                            .frame(width: 44, height: 44)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title)
-                                .font(.subheadline.weight(idx == player.currentIndex ? .bold : .regular))
-                                .foregroundStyle(idx == player.currentIndex ? accent : .white)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Text(item.artist)
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.65))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        Spacer()
-                        if idx == player.currentIndex {
-                            Image(systemName: "waveform")
-                                .foregroundStyle(accent)
-                        }
-                    }
-                    .listRowBackground(Color.clear)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        player.jumpToQueueIndex(idx)
-                    }
-                }
-                .onDelete { offsets in
-                    player.removeFromQueue(at: offsets)
-                }
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-        }
-    }
-
     private func formatTime(_ sec: TimeInterval) -> String {
         guard sec.isFinite && sec >= 0 else { return "0:00" }
         let total = Int(sec)
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+/// Unique positional+track identity for Up Next rows so duplicate track IDs
+/// in user queues / Radio Mix never corrupt UICollectionView cell reuse or diffing.
+private struct QueueRowEntry: Identifiable {
+    let index: Int
+    let track: Track
+    var id: String { "\(index)-\(track.id)" }
+}
+
+/// Equatable leaf row so 5 Hz playback time ticks skip unchanged rows while
+/// track/current-index/queue/accent mutations repaint immediately with opaque cells.
+private struct UpNextQueueRowView: View, Equatable {
+    let track: Track
+    let isCurrent: Bool
+    let accent: Color
+
+    nonisolated static func == (lhs: UpNextQueueRowView, rhs: UpNextQueueRowView) -> Bool {
+        lhs.track.id == rhs.track.id &&
+        lhs.track.title == rhs.track.title &&
+        lhs.track.artist == rhs.track.artist &&
+        lhs.track.highResArtworkURL == rhs.track.highResArtworkURL &&
+        lhs.isCurrent == rhs.isCurrent &&
+        lhs.accent == rhs.accent
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ArtworkImageView(url: track.highResArtworkURL, cornerRadius: 8)
+                .frame(width: 44, height: 44)
+                .id(track.id)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title)
+                    .font(.subheadline.weight(isCurrent ? .bold : .regular))
+                    .foregroundStyle(isCurrent ? accent : .white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(track.artist)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 8)
+            if isCurrent {
+                Image(systemName: "waveform")
+                    .foregroundStyle(accent)
+            }
+        }
+    }
+}
+
+/// Standalone Up Next sheet decoupled from NowPlayingContentView with opaque rows,
+/// clipped scroll bounds, unique positional+track IDs, and initial scroll to current track.
+private struct UpNextQueueSheetView: View {
+    @EnvironmentObject var player: AudioPlayerManager
+    @EnvironmentObject var library: LibraryStore
+    let onDone: () -> Void
+
+    private var sheetBg: Color {
+        library.oledBlackMode ? Color.black : Color(red: 0.05, green: 0.05, blue: 0.07)
+    }
+
+    private var entries: [QueueRowEntry] {
+        player.queue.enumerated().map { QueueRowEntry(index: $0.offset, track: $0.element) }
+    }
+
+    var body: some View {
+        let accent = player.accentColor
+        let bg = sheetBg
+
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Button {
+                        player.isShuffleEnabled.toggle()
+                    } label: {
+                        Label("Shuffle", systemImage: "shuffle")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(player.isShuffleEnabled ? Color.white : Color.white.opacity(0.14), in: Capsule())
+                            .foregroundStyle(player.isShuffleEnabled ? .black : .white)
+                    }
+
+                    Button {
+                        player.cycleRepeatMode()
+                    } label: {
+                        let icon = player.repeatMode == .one ? "repeat.1" : "repeat"
+                        let label = player.repeatMode == .off ? "Repeat" : (player.repeatMode == .all ? "Repeat All" : "Repeat One")
+                        Label(label, systemImage: icon)
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(player.repeatMode != .off ? Color.white : Color.white.opacity(0.14), in: Capsule())
+                            .foregroundStyle(player.repeatMode != .off ? .black : .white)
+                    }
+
+                    Button {
+                        library.autoplayEnabled.toggle()
+                    } label: {
+                        Label("Autoplay", systemImage: "infinity")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(library.autoplayEnabled ? Color.white : Color.white.opacity(0.14), in: Capsule())
+                            .foregroundStyle(library.autoplayEnabled ? .black : .white)
+                    }
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+                .background(bg)
+                .zIndex(1)
+
+                ScrollViewReader { proxy in
+                    List {
+                        ForEach(entries) { entry in
+                            UpNextQueueRowView(
+                                track: entry.track,
+                                isCurrent: entry.index == player.currentIndex,
+                                accent: accent
+                            )
+                            .equatable()
+                            .id(entry.id)
+                            .listRowBackground(bg)
+                            .listRowSeparatorTint(.white.opacity(0.08))
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                player.jumpToQueueIndex(entry.index)
+                            }
+                        }
+                        .onDelete { offsets in
+                            player.removeFromQueue(at: offsets)
+                        }
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .background(bg)
+                    .clipped()
+                    .onAppear {
+                        if player.queue.indices.contains(player.currentIndex) {
+                            let targetID = "\(player.currentIndex)-\(player.queue[player.currentIndex].id)"
+                            proxy.scrollTo(targetID, anchor: .center)
+                        }
+                    }
+                }
+            }
+            .background(bg.ignoresSafeArea())
+            .navigationTitle("Up Next")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(bg, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { onDone() }
+                        .foregroundStyle(accent)
+                }
+            }
+        }
     }
 }
 

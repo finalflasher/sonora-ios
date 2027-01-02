@@ -423,8 +423,9 @@ struct BreathingMeshBackdrop: View {
                     endPoint: .bottom
                 )
             }
-            .drawingGroup()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
+            .drawingGroup()
             .ignoresSafeArea()
         }
     }

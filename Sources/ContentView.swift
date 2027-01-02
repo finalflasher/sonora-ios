@@ -1,70 +1,122 @@
 import SwiftUI
 import UIKit
 
+/// Isolated presentation drag progress observed ONLY by `PlayerBackingScrimView`
+/// so 120fps swipe-down updates never re-evaluate `ContentView`, tabs, or mini player.
+@MainActor
+final class PlayerPresentationMetrics: ObservableObject {
+    @Published var dragProgress: CGFloat = 0
+    private var activeOwnerID: Int = 0
+
+    func activate(ownerID: Int) {
+        activeOwnerID = ownerID
+        if dragProgress != 0 { dragProgress = 0 }
+    }
+
+    func update(dragProgress value: CGFloat, ownerID: Int) {
+        guard ownerID == activeOwnerID else { return }
+        dragProgress = value
+    }
+
+    func resetIfOwner(_ ownerID: Int) {
+        guard ownerID == activeOwnerID else { return }
+        if dragProgress != 0 { dragProgress = 0 }
+    }
+}
+
+private struct PlayerBackingScrimView: View {
+    let showNowPlaying: Bool
+    let reduceMotion: Bool
+    @ObservedObject var metrics: PlayerPresentationMetrics
+
+    var body: some View {
+        let clampedProgress = min(1, max(0, metrics.dragProgress))
+        let targetOpacity: Double = showNowPlaying ? max(0, 0.58 * (1.0 - Double(clampedProgress))) : 0
+
+        Color.black
+            .opacity(targetOpacity)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .animation(SonoraMotion.resolve(SonoraMotion.playerPresent, reduceMotion: reduceMotion), value: showNowPlaying)
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject var player: AudioPlayerManager
     @EnvironmentObject var library: LibraryStore
     @State private var selectedTab: Int = 0
     @State private var showNowPlaying: Bool = false
+    @State private var playerPresentationID: Int = 0
+    @StateObject private var playerPresentationMetrics = PlayerPresentationMetrics()
     @Namespace private var tabPillNS
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            // Keep all 3 tabs alive to preserve scroll & NavigationStack state
-            ZStack {
-                HomeView()
-                    .opacity(selectedTab == 0 ? 1 : 0)
-                    .allowsHitTesting(selectedTab == 0)
+            // Behind-player layer stays at exact identity (scale 1, offset 0, radius 0, opacity 1)
+            // across present, drag, snap-back, flick-dismiss, and rapid reopen — never leaves a stale transform.
+            ZStack(alignment: .bottom) {
+                // Keep all 3 tabs alive to preserve scroll & NavigationStack state
+                ZStack {
+                    HomeView()
+                        .opacity(selectedTab == 0 ? 1 : 0)
+                        .allowsHitTesting(selectedTab == 0)
 
-                LibraryView()
-                    .opacity(selectedTab == 1 ? 1 : 0)
-                    .allowsHitTesting(selectedTab == 1)
+                    LibraryView()
+                        .opacity(selectedTab == 1 ? 1 : 0)
+                        .allowsHitTesting(selectedTab == 1)
 
-                SearchView()
-                    .opacity(selectedTab == 2 ? 1 : 0)
-                    .allowsHitTesting(selectedTab == 2)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .allowsHitTesting(!showNowPlaying)
-            .accessibilityHidden(showNowPlaying)
-            .animation(SonoraMotion.resolve(SonoraMotion.gentle, reduceMotion: reduceMotion), value: selectedTab)
-            .background(SonoraSurface.canvasBackground(oledBlack: library.oledBlackMode).ignoresSafeArea())
-
-            // Floating Liquid Glass Stack: Swipeable MiniPlayer + 3-Tab Pill Bar
-            VStack(spacing: 10) {
-                if let track = player.currentTrack {
-                    SwipeableMiniPlayerBar(track: track) {
-                        withAnimation(SonoraMotion.resolve(SonoraMotion.playerPresent, reduceMotion: reduceMotion)) {
-                            showNowPlaying = true
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    SearchView()
+                        .opacity(selectedTab == 2 ? 1 : 0)
+                        .allowsHitTesting(selectedTab == 2)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(SonoraMotion.resolve(SonoraMotion.gentle, reduceMotion: reduceMotion), value: selectedTab)
+                .background(SonoraSurface.canvasBackground(oledBlack: library.oledBlackMode).ignoresSafeArea())
 
-                FloatingLiquidTabBar(selectedTab: $selectedTab, namespace: tabPillNS)
-                    .padding(.horizontal, 38)
+                // Floating Liquid Glass Stack: Swipeable MiniPlayer + 3-Tab Pill Bar
+                VStack(spacing: 10) {
+                    if let track = player.currentTrack {
+                        SwipeableMiniPlayerBar(track: track) {
+                            playerPresentationID &+= 1
+                            playerPresentationMetrics.activate(ownerID: playerPresentationID)
+                            withAnimation(SonoraMotion.resolve(SonoraMotion.playerPresent, reduceMotion: reduceMotion)) {
+                                showNowPlaying = true
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    FloatingLiquidTabBar(selectedTab: $selectedTab, namespace: tabPillNS)
+                        .padding(.horizontal, 38)
+                }
+                .padding(.bottom, 6)
+                .animation(SonoraMotion.resolve(SonoraMotion.smooth, reduceMotion: reduceMotion), value: player.currentTrack?.id)
             }
-            .padding(.bottom, 6)
             .allowsHitTesting(!showNowPlaying)
             .accessibilityHidden(showNowPlaying)
-            .animation(SonoraMotion.resolve(SonoraMotion.smooth, reduceMotion: reduceMotion), value: player.currentTrack?.id)
+            .zIndex(0)
 
-            // Backing dim scrim isolates the opening player from underlying tabs & mini-player
-            Color.black
-                .opacity(showNowPlaying ? 0.58 : 0)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-                .zIndex(9)
-                .animation(SonoraMotion.resolve(SonoraMotion.playerPresent, reduceMotion: reduceMotion), value: showNowPlaying)
+            // Isolated drag-linked backing dim scrim (updates at 120fps without re-evaluating ContentView)
+            PlayerBackingScrimView(
+                showNowPlaying: showNowPlaying,
+                reduceMotion: reduceMotion,
+                metrics: playerPresentationMetrics
+            )
+            .zIndex(9)
 
             if showNowPlaying {
-                NowPlayingView(onDismiss: {
-                    withAnimation(SonoraMotion.resolve(SonoraMotion.playerPresent, reduceMotion: reduceMotion)) {
-                        showNowPlaying = false
+                NowPlayingView(
+                    presentationID: playerPresentationID,
+                    presentationMetrics: playerPresentationMetrics,
+                    onDismiss: {
+                        withAnimation(SonoraMotion.resolve(SonoraMotion.playerPresent, reduceMotion: reduceMotion)) {
+                            showNowPlaying = false
+                        }
                     }
-                })
+                )
+                .id(playerPresentationID)
                 .environmentObject(player)
                 .environmentObject(library)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom))

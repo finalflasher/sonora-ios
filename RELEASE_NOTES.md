@@ -1,5 +1,14 @@
 # Sonora iOS Release Notes
 
+## v3.3.3 (Build 36) — 2027-01-02
+
+### Behind-Player Layer & Presentation Transform Fix
+- **Exact-Identity Behind-Player Layer & Isolated Drag-Linked Scrim (`ContentView`, `NowPlayingView`)**: Unified the tab stack and floating mini-player/tab bar into a single identity-locked behind-player container (`scale = 1.0`, `offset = 0`, `radius = 0`, `opacity = 1.0`, `zIndex = 0`) and replaced the boolean-only scrim with an isolated `PlayerBackingScrimView` driven by `PlayerPresentationMetrics` so the dim scrim tracks `dismissDragY` 1:1 at 120fps without re-evaluating `ContentView`, tabs, mini player, or `NowPlayingContentView`.
+- **Zero Stale Drag Offset / Mask Misalignment on Flick-Dismiss & Rapid Reopen (`NowPlayingView`, `ArtworkBackgroundView`)**: Keyed `NowPlayingView` by a monotonic `playerPresentationID` on open so rapid close-and-reopen never inherits a stale `dismissDragY` or `dragCornerRadius` from a cancelled removal transition; reset `dismissDragY` immediately on Reduce Motion dismiss and synced `dragProgress` across snap-back/flick-dismiss; expanded `BreathingMeshBackdrop`'s `.ignoresSafeArea()` both inside and outside `.drawingGroup()` so the Metal backdrop covers 100% of safe-area edges with zero peeking seams.
+
+### Up Next Queue Scroll Ghost Fix
+- **Standalone, Opaque, Equatable Up Next Sheet (`UpNextQueueSheetView`, `UpNextQueueRowView`)**: Extracted Up Next out of `NowPlayingContentView` (eliminating 5 Hz `currentTime`-driven parent `List` rebuilds mid-scroll), switched `ForEach` to unique composite positional+track IDs (`"\(index)-\(track.id)"`) so duplicate track IDs in user queues or Radio Mix never corrupt `UICollectionView` cell reuse, replaced transparent `.listRowBackground(Color.clear)` with explicit opaque sheet-background cells + `.clipped()` `List` + opaque `.toolbarBackground` and `.zIndex(1)` header bar so rows never smear or bleed while scrolling, keyed row `ArtworkImageView` on `track.id`, and added `ScrollViewReader` initial positioning to the current track while preserving tap-to-jump and swipe-to-delete.
+
 ## v3.3.2 (Build 35) — 2027-01-02
 
 ### Thumbnail Clipping & Bounds Fix (Downloads, Mini Player & All Artwork Surfaces)
